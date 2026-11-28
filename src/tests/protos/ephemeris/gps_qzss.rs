@@ -9,7 +9,7 @@ use std::{f64::consts::PI, fs::File, io::Read};
 use gnss_protos::{
     gps::lnav::{
         GpsQzssLnavFrame, GpsQzssLnavSubfDecoder, GpsQzssLnavSubframe, GpsQzssLnavSubframeId,
-        GpsQzssLnavTelemetry, GPS_LNAV_FRAME_BYTES, GPS_LNAV_SUBFRAME_DURATION_S,
+        GpsQzssLnavTelemetry, GPS_LNAV_SUBFRAME_BYTES, GPS_LNAV_SUBFRAME_DURATION_S,
     },
     Message,
 };
@@ -207,12 +207,28 @@ impl MessageDecoder {
     }
 
     /// Pulls EPH-1.2.3 +ALM4 +ALM5 burst from given isolated buffer,
-    /// reconstructs object to run comparison directly.
-    /// Internally verifies EPH-1, 2, 3, ALM4 and ALM5 correct identity.
-    pub fn pull_message(&mut self, satellite: SV, epoch: Epoch) -> Option<GpsQzssLnavProto> {
-        if self.size < 3 * GPS_LNAV_FRAME_BYTES {
-            None
-        } else {
+    /// at provided Epoch.
+    ///
+    /// Input Epoch is the RINEX NAV EPOCH: ToC.
+    ///
+    /// Each buffers were reconstructed by our demo app,
+    /// which isolated a few GPS/QZSS L1 C/A navigation messages
+    /// and reconstructed navigation message bursts.
+    ///
+    /// This method verifyes the correct EPH-1, 2, 3, ALM4 and ALM5 rotation.
+    ///
+    /// Each bursts were synthesize along an arbitrary ("real-time") temporal arc,
+    /// defined in the demo app. Which is not the temporal arc at which the RINEX file is saved,
+    /// which contains less data (not needed for real-time navigation)
+    pub fn pull_message_at(&mut self, satellite: SV, epoch: Epoch) -> Option<GpsQzssLnavProto> {
+        // Pulls EPH-1.2.3 ALM4.5 rotations until epoch matches.
+        // The input
+        loop {
+            if self.size < 5 * GPS_LNAV_SUBFRAME_BYTES {
+                // consumed everything
+                return None;
+            }
+
             // pull EPH-1
             let (consumed, sbf) = self.decoder.decode(&mut self.buffer, self.bit_offset);
 
@@ -223,7 +239,7 @@ impl MessageDecoder {
             assert_eq!(
                 sbf.how.sbf_id,
                 GpsQzssLnavSubframeId::Ephemeris1,
-                "invalid frame: expecting EPH-1"
+                "expecting EPH-1: corrupt rotation"
             );
 
             let eph_1 = sbf.clone();
@@ -240,7 +256,7 @@ impl MessageDecoder {
             assert_eq!(
                 sbf.how.sbf_id,
                 GpsQzssLnavSubframeId::Ephemeris2,
-                "invalid frame: expecting EPH-2"
+                "expecting EPH-2: corrupt rotation"
             );
 
             let eph_2 = sbf.clone();
@@ -257,7 +273,7 @@ impl MessageDecoder {
             assert_eq!(
                 sbf.how.sbf_id,
                 GpsQzssLnavSubframeId::Ephemeris3,
-                "invalid frame: expecting EPH-3"
+                "expecting EPH-3: corrupt rotation"
             );
 
             let eph_3 = sbf.clone();
@@ -273,7 +289,7 @@ impl MessageDecoder {
             assert_eq!(
                 sbf.how.sbf_id,
                 GpsQzssLnavSubframeId::Almanach4,
-                "invalid frame: expecting ALM-4"
+                "expecting ALM-4: corrupt rotation"
             );
 
             let alm_4 = sbf.clone();
@@ -289,14 +305,14 @@ impl MessageDecoder {
             assert_eq!(
                 sbf.how.sbf_id,
                 GpsQzssLnavSubframeId::Almanach5,
-                "invalid frame: expecting ALM-5"
+                "expecting ALM-5: corrupt rotation"
             );
 
             let alm_5 = sbf.clone();
 
             self.bit_offset += consumed;
 
-            self.size -= 5 * GPS_LNAV_FRAME_BYTES;
+            self.size -= 5 * GPS_LNAV_SUBFRAME_BYTES;
 
             let frame = GpsQzssLnavFrame::from_slice([eph_1, eph_2, eph_3, alm_4, alm_5])
                 .unwrap_or_else(|e| {
@@ -353,12 +369,12 @@ fn test_gps_qzss_lnav_bittrue() {
                                     panic!("failed to reconstruct ToC and Eph from {} EPH-1.2.3 burst at {}: {}", key.sv, key.epoch, e);
                                 });
 
-                        // // run ToC bit true test
-                        // assert_eq!(
-                        //     reconstructed_toc, key.epoch,
-                        //     "invalid ToC reconstructed for {}",
-                        //     key.sv
-                        // );
+                        // run ToC bit true test
+                        assert_eq!(
+                            reconstructed_toc, key.epoch,
+                            "invalid ToC reconstructed for {}",
+                            key.sv
+                        );
 
                         // run EPH bit true test
                         // assert_faithful_ephemeris(key.sv, key.epoch, eph, &reconstructed_eph);

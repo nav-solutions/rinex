@@ -126,15 +126,22 @@ Examples (applications)
 
 The library hosts a few example applications
 
-- `examples/nav_v3_isolated_bitstreams`:
-    * Uses the RINEX and `gnss-protos` bridge to reconstructs about 6 hours radio messages for
-        - G15 LNAV
-        - G24 LNAV 
-        - G31 LNAV
-        - J01 LNAV
-        - J02 LNAV 
-        - J03 LNAV
-    * Run it with `cargo run --all-features --examples/nav_v3_isolated_bitstreams`
+- `examples/nav_v3_isolated_bitstreams`: isolates GPS and QZSS L1 C/A navigation messages
+for a few satellites as observed by NAV/V3/ESBC00DNK
+    - G15 UNSYNC and SYNC LNAV, including isolated subframes
+    - G24 UNSYNC and SYNC LNAV
+    - G31 UNSYNC and SYNC LNAV
+    - J02 UNSYNC and SYNC LNAV
+    - J03 UNSYNC and SYNC LNAV
+    - Run it with `cargo run --all-features --examples/nav_v3_isolated_bitstreams`
+- `examples/nav_v4_isolated_bitstreams`: isolates GPS and QZSS L1 C/A navigation messages
+for a few satellites as observed by NAV/V4/KMS300DNK
+    - G15 UNSYNC and SYNC LNAV, including isolated subframes
+    - G24 UNSYNC and SYNC LNAV
+    - G31 UNSYNC and SYNC LNAV
+    - J02 UNSYNC and SYNC LNAV
+    - J03 UNSYNC and SYNC LNAV
+    - Run it with `cargo run --all-features --examples/nav_v3_isolated_bitstreams`
 
 Contributions
 =============
