@@ -2,7 +2,7 @@ use std::{fs::File, io::Write, str::FromStr};
 
 use rinex::{
     navigation::GpsQzssLnavCompositionOpts,
-    prelude::{Constellation, Rinex, SV},
+    prelude::{Constellation, Duration, Rinex, SV},
 };
 
 use log::info;
@@ -12,10 +12,12 @@ use hifitime::prelude::{TimeScale, TimeSeries};
 use gnss_protos::{
     gps::lnav::{
         gps_temporal_arc, qzss_temporal_arc, GpsQzssLnavFrame, GpsQzssLnavSubframe,
-        GpsQzssLnavTelemetry,
+        GpsQzssLnavTelemetry, GPS_LNAV_FRAME_DURATION_S,
     },
     Message,
 };
+
+const GPS_LNAV_FRAME_DURATION: Duration = Duration::from_seconds(GPS_LNAV_FRAME_DURATION_S as f64);
 
 struct FileBuffer<const N: usize> {
     fd: File,
@@ -110,15 +112,15 @@ pub fn isolate_gps_qzss_lnav_bitstreams(
 
     let arc = if synchronized_arc {
         if sv.constellation == Constellation::GPS {
-            gps_temporal_arc(t0, duration)
+            gps_temporal_arc(t0, GPS_LNAV_FRAME_DURATION)
         } else {
-            qzss_temporal_arc(t0, duration)
+            qzss_temporal_arc(t0, GPS_LNAV_FRAME_DURATION)
         }
     } else {
         if sv.constellation == Constellation::GPS {
             let t0 = t0.to_time_scale(TimeScale::GPST);
             let tlast = tlast.to_time_scale(TimeScale::GPST);
-            TimeSeries::inclusive(t0, tlast, duration)
+            TimeSeries::inclusive(t0, tlast, GPS_LNAV_FRAME_DURATION)
         } else {
             let t0 = t0.to_time_scale(TimeScale::QZSST);
             let tlast = tlast.to_time_scale(TimeScale::QZSST);
@@ -213,6 +215,18 @@ pub fn isolate_gps_qzss_lnav_bitstreams(
                 buffer.write_gps_qzss_lnav_frame(message.frame);
                 if let Some(ref mut buffer) = eph1_buf {
                     buffer.write_gps_qzss_lnav_subframe(*message.frame.eph_1());
+                }
+                if let Some(ref mut buffer) = eph2_buf {
+                    buffer.write_gps_qzss_lnav_subframe(*message.frame.eph_2());
+                }
+                if let Some(ref mut buffer) = eph3_buf {
+                    buffer.write_gps_qzss_lnav_subframe(*message.frame.eph_3());
+                }
+                if let Some(ref mut buffer) = alm4_buf {
+                    buffer.write_gps_qzss_lnav_subframe(*message.frame.alm_4());
+                }
+                if let Some(ref mut buffer) = alm5_buf {
+                    buffer.write_gps_qzss_lnav_subframe(*message.frame.alm_5());
                 }
             }
         }

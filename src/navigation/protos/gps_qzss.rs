@@ -185,17 +185,17 @@ impl Rinex {
             temporal_arc
                 .into_iter()
                 .cartesian_product(gps_satellites.into_iter())
-                .filter_map(move |(t, sv)| {
-                    let sel = self.nav_ephemeris_selection(sv, t)?;
+                .filter_map(move |(t_arc, sv)| {
+                    let sel = self.nav_ephemeris_selection(sv, t_arc)?;
 
                     match sel.message {
                         NavMessageType::LNAV => {
                             #[cfg(feature = "log")]
                             {
-                                debug!("{} ({}) - selected ephemeris: {}", t, sv, sel.toc);
+                                debug!("{} ({}) - selected ephemeris: {}", t_arc, sv, sel.toc);
                             }
 
-                            let mut opts = composer((sv, t));
+                            let mut opts = composer((sv, t_arc));
 
                             match sel.eph.to_gps_qzss_lnav_proto(opts) {
                                 Ok(mut msg) => {
@@ -240,7 +240,7 @@ impl Rinex {
                                     {
                                         error!(
                                             "failed to reconstruct GPS/QZSS burst: {} ({}@{})",
-                                            _e, sv, t
+                                            _e, sv, t_arc
                                         );
                                     }
                                     None
