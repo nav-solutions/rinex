@@ -126,11 +126,22 @@ Examples (applications)
 
 The library hosts a few example applications
 
-- `examples/nav_v3_isolated_bitstreams`:
-    * This extracts V3 GPS LNAV, Galileo INAV and QZSS LNAV ephemeris
-    and dumps them as raw binary streams for 3 different sallites,
-    using my `protos` feature.
-    * Run it with `cargo run --all-features --examples/nav_v3_isolated_bitstreams`
+- `examples/nav_v3_isolated_bitstreams`: isolates GPS and QZSS L1 C/A navigation messages
+for a few satellites as observed by NAV/V3/ESBC00DNK
+    - G15 UNSYNC and SYNC LNAV, including isolated subframes
+    - G24 UNSYNC and SYNC LNAV
+    - G31 UNSYNC and SYNC LNAV
+    - J02 UNSYNC and SYNC LNAV
+    - J03 UNSYNC and SYNC LNAV
+    - Run it with `cargo run --all-features --examples/nav_v3_isolated_bitstreams`
+- `examples/nav_v4_isolated_bitstreams`: isolates GPS and QZSS L1 C/A navigation messages
+for a few satellites as observed by NAV/V4/KMS300DNK
+    - G15 UNSYNC and SYNC LNAV, including isolated subframes
+    - G24 UNSYNC and SYNC LNAV
+    - G31 UNSYNC and SYNC LNAV
+    - J02 UNSYNC and SYNC LNAV
+    - J03 UNSYNC and SYNC LNAV
+    - Run it with `cargo run --all-features --examples/nav_v3_isolated_bitstreams`
 
 Contributions
 =============
