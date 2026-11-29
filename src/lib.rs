@@ -26,6 +26,9 @@ extern crate serde;
 extern crate gnss_rs as gnss;
 extern crate num;
 
+#[cfg(feature = "log")]
+use log::error;
+
 #[cfg(feature = "qc")]
 extern crate gnss_qc_traits as qc_traits;
 
@@ -101,10 +104,9 @@ use flate2::{read::GzDecoder, write::GzEncoder, Compression as GzCompression};
 use std::collections::BTreeMap;
 
 use crate::{
-    epoch::epoch_decompose,
     hatanaka::CRINEX,
     observable::Observable,
-    production::{DataSource, DetailedProductionAttributes, ProductionAttributes, FFU, PPU},
+    production::{FileProdAttributes, FileProdRate, FileProdV3Details, FileSamplingInterval},
 };
 
 /// Package to include all basic structures
@@ -125,10 +127,8 @@ pub mod prelude {
     };
 
     pub use crate::marker::{GeodeticMarker, MarkerType};
-
     pub use crate::meteo::MeteoKey;
-
-    pub use crate::production::ProductionAttributes;
+    pub use crate::production::*;
     pub use crate::record::{Comments, Record};
 
     // pub re-export
@@ -210,6 +210,9 @@ use prelude::*;
 
 #[cfg(feature = "processing")]
 use qc_traits::{MaskFilter, Masking};
+
+#[cfg(feature = "qc")]
+use qc_traits::Merge;
 
 #[cfg(feature = "processing")]
 use crate::{
@@ -309,8 +312,19 @@ pub struct Rinex {
     /// [Record] is the actual file content and is heavily [RinexType] dependent
     pub record: Record,
 
-    /// [ProductionAttributes] filled
-    pub production: ProductionAttributes,
+    /// [FileProdAttributes] stored information only transported
+    /// by the filname itself. This information is stored when arriving
+    /// from local files, otherwise it is zeroed.
+    ///
+    /// When arriving from files that do not follow standard conventions,
+    /// you can use [Rinex::guess_production_attributes] to deduce those
+    /// by running a quick file analysis.
+    ///
+    /// This method _is not used_ when formatting, because you have all freedom
+    /// to provide whatever paths you want to [Self::to_file].
+    /// Internaly, we only use it when returning a file name that would
+    /// follow the naming conventions in [Self::standard_filename].
+    pub file_attributes: FileProdAttributes,
 }
 
 impl Rinex {
@@ -319,8 +333,8 @@ impl Rinex {
         Rinex {
             header,
             record,
-            comments: Comments::new(),
-            production: ProductionAttributes::default(),
+            comments: Default::default(),
+            file_attributes: Default::default(),
         }
     }
 
@@ -329,7 +343,7 @@ impl Rinex {
         Self {
             header: Header::basic_nav(),
             comments: Default::default(),
-            production: ProductionAttributes::default(),
+            file_attributes: Default::default(),
             record: Record::NavRecord(Default::default()),
         }
     }
@@ -339,7 +353,7 @@ impl Rinex {
         Self {
             header: Header::basic_obs(),
             comments: Default::default(),
-            production: ProductionAttributes::default(),
+            file_attributes: Default::default(),
             record: Record::ObsRecord(Default::default()),
         }
     }
@@ -347,9 +361,9 @@ impl Rinex {
     /// Builds a default Observation [CRINEX], useful in data production context.
     pub fn basic_crinex() -> Self {
         Self {
-            comments: Default::default(),
             header: Header::basic_crinex(),
-            production: ProductionAttributes::default(),
+            comments: Default::default(),
+            file_attributes: Default::default(),
             record: Record::ObsRecord(Default::default()),
         }
     }
@@ -360,7 +374,7 @@ impl Rinex {
             header,
             record: self.record.clone(),
             comments: self.comments.clone(),
-            production: self.production.clone(),
+            file_attributes: Default::default(),
         }
     }
 
@@ -375,7 +389,7 @@ impl Rinex {
             record,
             header: self.header.clone(),
             comments: self.comments.clone(),
-            production: self.production.clone(),
+            file_attributes: self.file_attributes.clone(),
         }
     }
 
@@ -452,340 +466,182 @@ impl Rinex {
     }
 
     /// Returns a file name that would describe this [Rinex] according to standard naming conventions.
-    /// For this information to be 100% complete, this [Rinex] must originate a file that
-    /// followed standard naming conventions itself.
     ///
-    /// Otherwise you must provide [ProductionAttributes] yourself with "custom" values
-    /// to fullfil the remaining fields.
+    /// ## Input
     ///
-    /// In any case, this method is infaillible: we will always generate something,
-    /// missing fields are blanked.
+    /// - short:
+    ///   - false: (default) prefer V3 (longer) file names.
+    ///   Some information may not be recovered if this [Rinex] arrives
+    ///   from files that do not follow the standards.
+    ///   You can then provide custom fields that will be prefered
+    ///   over what this method may guess
+    ///   - true: prefer V2 (shorter) file names.
     ///
-    /// NB: this method
-    ///  - generates an upper case [String] as per standard conventions.
-    ///  - prefers lengthy (V3) names as opposed to short (V2) file names,
-    /// when applied to Observation, Navigation and Meteo formats.
-    /// Use "short" to change that default behavior.
-    ///  - you can use "suffix" to append a custom suffix to the standard name right away.
+    /// ## Output
+    ///
+    /// - _upper_ case [String].
+    /// This method is infaillible, it will always return.
+    ///
+    /// - suffix: custom "suffix" to be appeneded to the generated name
     /// ```
     /// use rinex::prelude::*;
     /// // Parse a File that follows standard naming conventions
     /// // and verify we generate something correct
     /// ```
+    #[cfg(feature = "qc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "qc")))]
     pub fn standard_filename(
         &self,
         short: bool,
         suffix: Option<&str>,
-        custom: Option<ProductionAttributes>,
+        custom: Option<FileProdAttributes>,
     ) -> String {
-        let header = &self.header;
-        let rinextype = header.rinex_type;
-        let is_crinex = header.is_crinex();
-        let constellation = header.constellation;
-
-        let mut filename = match rinextype {
-            RinexType::ObservationData | RinexType::MeteoData | RinexType::NavigationData => {
-                let name = match custom {
-                    Some(ref custom) => custom.name.clone(),
-                    None => self.production.name.clone(),
-                };
-                let ddd = match &custom {
-                    Some(ref custom) => format!("{:03}", custom.doy),
-                    None => {
-                        if let Some(epoch) = self.first_epoch() {
-                            let ddd = epoch.day_of_year().round() as u32;
-                            format!("{:03}", ddd)
-                        } else {
-                            "DDD".to_string()
-                        }
-                    },
-                };
-                if short {
-                    let yy = match &custom {
-                        Some(ref custom) => format!("{:02}", custom.year - 2_000),
-                        None => {
-                            if let Some(epoch) = self.first_epoch() {
-                                let yy = epoch_decompose(epoch).0;
-                                format!("{:02}", yy - 2_000)
-                            } else {
-                                "YY".to_string()
-                            }
-                        },
-                    };
-                    let ext = match rinextype {
-                        RinexType::ObservationData => {
-                            if is_crinex {
-                                'D'
-                            } else {
-                                'O'
-                            }
-                        },
-                        RinexType::MeteoData => 'M',
-                        RinexType::NavigationData => match constellation {
-                            Some(Constellation::Glonass) => 'G',
-                            _ => 'N',
-                        },
-                        _ => unreachable!("unreachable"),
-                    };
-                    ProductionAttributes::rinex_short_format(&name, &ddd, &yy, ext)
-                } else {
-                    /* long /V3 like format */
-                    let batch = match &custom {
-                        Some(ref custom) => {
-                            if let Some(details) = &custom.v3_details {
-                                details.batch
-                            } else {
-                                0
-                            }
-                        },
-                        None => {
-                            if let Some(details) = &self.production.v3_details {
-                                details.batch
-                            } else {
-                                0
-                            }
-                        },
-                    };
-
-                    let country = match &custom {
-                        Some(ref custom) => {
-                            if let Some(details) = &custom.v3_details {
-                                details.country.to_string()
-                            } else {
-                                "CCC".to_string()
-                            }
-                        },
-                        None => {
-                            if let Some(details) = &self.production.v3_details {
-                                details.country.to_string()
-                            } else {
-                                "CCC".to_string()
-                            }
-                        },
-                    };
-
-                    let src = match &header.rcvr {
-                        Some(_) => 'R', // means GNSS rcvr
-                        None => {
-                            if let Some(details) = &self.production.v3_details {
-                                details.data_src.to_char()
-                            } else {
-                                'U' // means: unspecified
-                            }
-                        },
-                    };
-
-                    let yyyy = match &custom {
-                        Some(ref custom) => format!("{:04}", custom.year),
-                        None => {
-                            if let Some(t0) = self.first_epoch() {
-                                let yy = epoch_decompose(t0).0;
-                                format!("{:04}", yy)
-                            } else {
-                                "YYYY".to_string()
-                            }
-                        },
-                    };
-
-                    let (hh, mm) = match &custom {
-                        Some(ref custom) => {
-                            if let Some(details) = &custom.v3_details {
-                                (format!("{:02}", details.hh), format!("{:02}", details.mm))
-                            } else {
-                                ("HH".to_string(), "MM".to_string())
-                            }
-                        },
-                        None => {
-                            if let Some(epoch) = self.first_epoch() {
-                                let (_, _, _, hh, mm, _, _) = epoch_decompose(epoch);
-                                (format!("{:02}", hh), format!("{:02}", mm))
-                            } else {
-                                ("HH".to_string(), "MM".to_string())
-                            }
-                        },
-                    };
-
-                    // FFU sampling rate
-                    let ffu = match self.dominant_sampling_interval() {
-                        Some(duration) => FFU::from(duration).to_string(),
-                        None => {
-                            if let Some(ref custom) = custom {
-                                if let Some(details) = &custom.v3_details {
-                                    if let Some(ffu) = details.ffu {
-                                        ffu.to_string()
-                                    } else {
-                                        "XXX".to_string()
-                                    }
-                                } else {
-                                    "XXX".to_string()
-                                }
-                            } else {
-                                "XXX".to_string()
-                            }
-                        },
-                    };
-
-                    // ffu only in OBS file names
-                    let ffu = match rinextype {
-                        RinexType::ObservationData => Some(ffu),
-                        _ => None,
-                    };
-
-                    // PPU periodicity
-                    let ppu = match custom {
-                        Some(custom) => {
-                            if let Some(details) = &custom.v3_details {
-                                details.ppu
-                            } else {
-                                PPU::Unspecified
-                            }
-                        },
-                        None => {
-                            if let Some(details) = &self.production.v3_details {
-                                details.ppu
-                            } else {
-                                PPU::Unspecified
-                            }
-                        },
-                    };
-
-                    let fmt = match rinextype {
-                        RinexType::ObservationData => "MO".to_string(),
-                        RinexType::MeteoData => "MM".to_string(),
-                        RinexType::NavigationData => match constellation {
-                            Some(Constellation::Mixed) | None => "MN".to_string(),
-                            Some(constell) => format!("M{:x}", constell),
-                        },
-                        _ => unreachable!("unreachable fmt"),
-                    };
-
-                    let ext = if is_crinex { "crx" } else { "rnx" };
-
-                    ProductionAttributes::rinex_long_format(
-                        &name,
-                        batch,
-                        &country,
-                        src,
-                        &yyyy,
-                        &ddd,
-                        &hh,
-                        &mm,
-                        &ppu.to_string(),
-                        ffu.as_deref(),
-                        &fmt,
-                        ext,
-                    )
-                }
-            },
-            rinex => unimplemented!("{} format", rinex),
+        // reference information, either deduced from file
+        // we arrive from, or custom - externally defined by user.
+        let reference = match custom {
+            Some(custom) => custom,
+            _ => self.file_attributes.clone(),
         };
+
+        // run quick data set analysis,
+        // which allows to compose something correct in case
+        // user does not want to customize stuff,
+        // and original file was poorly named.
+        let guessed = self.guess_production_attributes();
+
+        // Merge() is smart enough to preserve the useful information
+        let merged = match reference.merge(&guessed) {
+            Ok(merged) => merged,
+            _ => reference.clone(),
+        };
+
+        let mut formatted = merged.to_string();
+
+        // returns the best combination between
+        // guessed information (saves poorly named origins)
+        // custom information or initial information (preserves correctly named origins)
         if let Some(suffix) = suffix {
-            filename.push_str(suffix);
+            formatted.push_str(&suffix);
         }
-        filename
+
+        formatted
     }
 
-    /// Guesses File [ProductionAttributes] from the actual Record content.
-    /// This is particularly useful when working with datasets we are confident about,
-    /// yet that do not follow standard naming conventions.
+    /// Guesses [FileProdAttributes] by running a quick
+    /// data set analysiis.
+    /// This method is particularly useful when arriving from good quality
+    /// files that do not follow the standard naming conventions.
+    ///
     /// Note that this method is infaillible, because we default to blank fields
     /// in case we cannot retrieve them.
-    pub fn guess_production_attributes(&self) -> ProductionAttributes {
-        // start from content identified from the filename
-        let mut attributes = self.production.clone();
+    ///
+    /// ```
+    /// use rinex::prelude::{
+    ///     Rinex,
+    /// };
+    ///
+    /// use std::fs::
+    ///
+    ///
+    ///
+    /// ```
+    pub fn guess_production_attributes(&self) -> FileProdAttributes {
+        // run (type dependent) quick analaysis
+        // We then use the ::merge() ops which is smart enough
+        // to preserve content from original file name
+        let mut guessed = FileProdAttributes::default();
 
         let first_epoch = self.first_epoch();
+        let first_epoch_utc = first_epoch.map(|t| t.to_time_scale(TimeScale::UTC));
+        let first_epoch_gregorian_utc = first_epoch_utc.map(|t| t.to_gregorian_utc());
+
         let last_epoch = self.last_epoch();
-        let first_epoch_gregorian = first_epoch.map(|t0| t0.to_gregorian_utc());
+        let last_epoch_gregorian_utc = last_epoch.map(|t| t.to_gregorian_utc());
 
-        match first_epoch_gregorian {
-            Some((y, _, _, _, _, _, _)) => attributes.year = y as u32,
-            _ => {},
-        }
-        match first_epoch {
-            Some(t0) => attributes.doy = t0.day_of_year().round() as u32,
-            _ => {},
+        if let Some(epoch) = first_epoch {
+            // defines year of production from first symbol
+            guessed.year = epoch.year() as u32;
+            // defines DOY accordingly
+            guessed.doy = epoch.day_of_year().round() as u32;
         }
 
-        // notes on attribute."name"
-        // - Non detailed OBS RINEX: this is usually the station name
-        //   which can be named after a geodetic marker
-        // - Non detailed NAV RINEX: station name
-        // - CLK RINEX: name of the local clock
-        // - IONEX: agency
+        guessed.crinex = self.header.is_crinex();
+        guessed.format = self.header.rinex_type;
+
+        // grabs "name" (station/name)
+        // preferences depend on rinex format
         match self.header.rinex_type {
             RinexType::ClockData => match &self.header.clock {
                 Some(clk) => match &clk.ref_clock {
-                    Some(refclock) => attributes.name = refclock.to_string(),
+                    Some(refclock) => guessed.name = refclock.to_string(),
                     _ => {
                         if let Some(site) = &clk.site {
-                            attributes.name = site.to_string();
+                            guessed.name = site.to_string();
                         } else {
                             if let Some(agency) = &self.header.agency {
-                                attributes.name = agency.to_string();
+                                guessed.name = agency.to_string();
                             }
                         }
                     },
                 },
                 _ => {
+                    // no reference clock: use agency
                     if let Some(agency) = &self.header.agency {
-                        attributes.name = agency.to_string();
+                        guessed.name = agency.to_string();
                     }
                 },
             },
-            _ => match &self.header.geodetic_marker {
-                Some(marker) => attributes.name = marker.name.to_string(),
-                _ => {
-                    if let Some(agency) = &self.header.agency {
-                        attributes.name = agency.to_string();
-                    }
-                },
+            _ => {
+                // any other RINEX format
+                // prefer geodetic marker, then agency name
+                match &self.header.geodetic_marker {
+                    Some(marker) => guessed.name = marker.name.to_string(),
+                    _ => {
+                        if let Some(agency) = &self.header.agency {
+                            guessed.name = agency.to_string();
+                        }
+                    },
+                }
             },
         }
 
-        if let Some(ref mut details) = attributes.v3_details {
-            if let Some((_, _, _, hh, mm, _, _)) = first_epoch_gregorian {
+        // define V3 (more precise) information
+        // for RINEX V>2 files only
+        if self.header.version.major > 2 {
+            let mut details = FileProdV3Details::default();
+
+            // HH.MM in file name: defined by first symbol
+            if let Some((_, _, _, hh, mm, _, _)) = first_epoch_gregorian_utc {
                 details.hh = hh;
                 details.mm = mm;
             }
-            if let Some(first_epoch) = first_epoch {
-                if let Some(last_epoch) = last_epoch {
-                    let total_dt = last_epoch - first_epoch;
-                    details.ppu = PPU::from(total_dt);
-                }
+
+            // production rate: defined according to total duration
+            // assuming RINEX collector released this file when
+            // last symbol was produced
+            match (first_epoch, last_epoch) {
+                (Some(first), Some(last)) => {
+                    let total_dt = last - first;
+                    details.rate = FileProdRate::from(total_dt);
+                },
+                _ => {},
             }
-        } else {
-            attributes.v3_details = Some(DetailedProductionAttributes {
-                batch: 0,                      // see notes down below
-                country: "XXX".to_string(),    // see notes down below
-                data_src: DataSource::Unknown, // see notes down below
-                ppu: match (first_epoch, last_epoch) {
-                    (Some(first), Some(last)) => {
-                        let total_dt = last - first;
-                        PPU::from(total_dt)
-                    },
-                    _ => PPU::Unspecified,
+
+            // sampling interval determined using histogram analysis
+            match self.dominant_sampling_interval() {
+                Some(dt) => {
+                    details.sampling_interval = Some(FileSamplingInterval::from(dt));
                 },
-                ffu: self.dominant_sampling_interval().map(FFU::from),
-                hh: match first_epoch_gregorian {
-                    Some((_, _, _, hh, _, _, _)) => hh,
-                    _ => 0,
-                },
-                mm: match first_epoch_gregorian {
-                    Some((_, _, _, _, mm, _, _)) => mm,
-                    _ => 0,
-                },
-            });
+                _ => {},
+            }
         }
-        /*
-         * Several fields cannot be deduced from the actual
-         * Record content. If provided filename did not describe them,
-         * we have no means to recover them.
-         * Example of such fields would be:
-         *    + Country Code: would require a worldwide country database
-         *    + Data source: is only defined in the filename
-         */
-        attributes
+        // Several fields cannot be deduced from the actual
+        // Record content. If provided filename did not describe them,
+        // we have no means to recover them.
+        // Example of such fields would be:
+        //     + Country Code: would require a worldwide country database
+        //     + Data source: is only defined in the filename
+        guessed
     }
 
     /// Parse [Rinex] content by consuming [BufReader] (efficient buffered reader).
@@ -800,7 +656,7 @@ impl Rinex {
             header,
             comments,
             record,
-            production: Default::default(),
+            file_attributes: Default::default(),
         })
     }
 
@@ -830,7 +686,7 @@ impl Rinex {
                 header,
                 comments,
                 record,
-                production: Default::default(),
+                file_attributes: Default::default(),
             },
             diagnostics,
         ))
@@ -847,48 +703,99 @@ impl Rinex {
     }
 
     /// Parses [Rinex] from local readable file.
-    /// Will panic if provided file does not exist or is not readable.
-    /// See [Self::from_gzip_file] for seamless Gzip support.
     ///
-    /// If file name follows standard naming conventions, then internal definitions
-    /// will truly be complete. Otherwise [ProductionAttributes] cannot be fully determined.
-    /// If you want or need to you can either
-    ///  1. define it yourself with further customization
-    ///  2. use the smart guesser (after parsing): [Self::guess_production_attributes]
+    /// This method will panic if provided file does not exist or is not readable.
     ///
-    /// This is typically needed in data production contexts.
+    /// We propose [Self::from_gzip_file] to arrive directly from a gzip
+    /// compressed files (unlocked by `flate2` compilation option).
     ///
-    /// The parser automatically picks up the RINEX format and we support
-    /// all of them, CRINEX (Compat RINEX) is natively supported.
-    /// NB: the SINEX format is different and handled in a dedicated library.
+    /// If this local file follows standard naming conventions,
+    /// all information will be truly complete. The information transported
+    /// by the filename itself is stored as [FileProdAttributes]. It does not
+    /// serve any purpose for the library, other than generating something correct
+    /// with [Self::standard_filename].
+    ///
+    /// This method accepts files that do not follow the naming conventions
+    /// (check out our test dataset). We propose [Self::guess_production_attributes]
+    /// which will reconstruct some information thanks to a quick dataset analysis.
+    /// If you are interested in generating
+    /// you should use to overwrite the internal information guessed when parsing.
+    ///
+    /// The parser automatically picks up and adapts to the file format.
+    /// Supported formats are:
+    ///
+    /// - Observation RINEX (OBS)
+    /// - Compressed Observation RINEX (CRINEX)
+    /// - Navigation RINEX (NAV)
+    /// - Meteo Observation RINEX (MM)
+    /// - Clock RINEX
+    ///
+    /// Other RINEX like formats have their own parser (other library):
+    /// - IONEX
+    /// - ANTEX
+    /// - SINEX and others
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Rinex, ParsingError> {
         let path = path.as_ref();
 
-        // deduce all we can from file name
-        let file_attributes = match path.file_name() {
+        // deduce all we can from file name.
+        // Incorrect identification must not cause a failure here,
+        // that we simply log
+        let mut file_attributes = match path.file_name() {
             Some(filename) => {
                 let filename = filename.to_string_lossy().to_string();
-                if let Ok(prod) = ProductionAttributes::from_str(&filename) {
-                    prod
-                } else {
-                    ProductionAttributes::default()
+                match FileProdAttributes::from_str(&filename) {
+                    Ok(prod) => prod,
+                    Err(_e) => {
+                        #[cfg(feature = "log")]
+                        error!("file name parsing error: {}", _e);
+                        Default::default()
+                    },
                 }
             },
-            _ => ProductionAttributes::default(),
+            _ => Default::default(),
         };
 
         let fd = File::open(path).expect("from_file: open error");
 
         let mut reader = BufReader::new(fd);
         let mut rinex = Self::parse(&mut reader)?;
-        rinex.production = file_attributes;
+
+        match file_attributes.v3_details {
+            Some(_) => {},
+            _ => {
+                // follows the V2 format standard.
+                // YY is encoded on two digits.
+                // The previous guesser (for files that follow the naming conventions..)
+                // could only store two digits. Here we reconstruct a valid year number.
+                // This allows to generate all possible scenarios conveniently when
+                // arriving from this magnificent format.
+                match rinex.first_epoch() {
+                    Some(epoch) => {
+                        let year = epoch.year();
+                        if year < 2000 {
+                            file_attributes.year += 1900;
+                        } else if year >= 2000 {
+                            file_attributes.year += 2000;
+                        }
+                    },
+                    _ => {},
+                }
+            },
+        }
+
+        // attached all things we deduced from file name itself
+        rinex.file_attributes = file_attributes;
+
         Ok(rinex)
     }
 
     /// Dumps [Rinex] into writable local file (as readable ASCII UTF-8)
-    /// using efficient buffered formatting.
+    /// using efficient buffered formatting. Any valid local location applies.
+    ///
+    /// You may use [Self::standard_filename] to help you generate
+    /// a valid file name.
+    ///
     /// This is the mirror operation of [Self::from_file].
-    /// Returns total amount of bytes that was generated.
     /// ```
     /// // Read a RINEX and dump it without any modifications
     /// use rinex::prelude::*;
@@ -896,13 +803,32 @@ impl Rinex {
     /// let rnx = Rinex::from_file("data/OBS/V3/DUTH0630.22O")
     ///   .unwrap();
     ///
-    /// assert!(rnx.to_file("test.rnx").is_ok());
+    /// // File name generator (helper function)
+    /// let filename = rnx.standard_filename();
+    ///
+    /// // arriving from a standard file: nothing changed
+    /// assert_eq!(filename, "DUTH0630.22O");
+    ///
+    /// rnx.to_file("test.rnx")
+    ///     .unwrap();
+    ///
+    /// // parse back
+    /// parsed = Rinex::from_file("test.rnx")
+    ///     .unwrap_or_else(|e| {
+    ///         panic!("failed to parse back! {}", e);
+    ///     });
+    ///
+    /// // testbench
+    /// assert_eq!(parsed, rnx);
     /// ```
     ///
     /// Other useful links are in data production contexts:
+    ///
     ///   * [Self::standard_filename] to generate a standardized filename
+    ///
     ///   * [Self::guess_production_attributes] helps generate standardized filenames for
-    ///     files that do not follow naming conventions
+    ///     files that do not follow naming conventions. The returned type
+    ///     may be used to generate a valid file name.
     pub fn to_file<P: AsRef<Path>>(&self, path: P) -> Result<(), FormattingError> {
         let fd = File::create(path)?;
         let mut writer = BufWriter::new(fd);
@@ -926,13 +852,13 @@ impl Rinex {
         let file_attributes = match path.file_name() {
             Some(filename) => {
                 let filename = filename.to_string_lossy().to_string();
-                if let Ok(prod) = ProductionAttributes::from_str(&filename) {
+                if let Ok(prod) = FileProdAttributes::from_str(&filename) {
                     prod
                 } else {
-                    ProductionAttributes::default()
+                    FileProdAttributes::default()
                 }
             },
-            _ => ProductionAttributes::default(),
+            _ => FileProdAttributes::default(),
         };
 
         let fd = File::open(path).expect("from_file: open error");
@@ -940,7 +866,8 @@ impl Rinex {
         let reader = GzDecoder::new(fd);
         let mut reader = BufReader::new(reader);
         let mut rinex = Self::parse(&mut reader)?;
-        rinex.production = file_attributes;
+        rinex.file_attributes = file_attributes;
+
         Ok(rinex)
     }
 

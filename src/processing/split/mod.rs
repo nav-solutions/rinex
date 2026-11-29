@@ -24,7 +24,7 @@ use clock::{
 impl Split for Rinex {
     fn split(&self, t: Epoch) -> (Self, Self) {
         let (h0, h1) = self.header.split(t);
-        let (p0, p1) = self.production.split(t);
+        let (attr0, attr1) = self.file_attributes.split(t);
 
         let (r0, r1) = if let Some(r) = self.record.as_obs() {
             let (r0, r1) = obs_split(r, t);
@@ -53,13 +53,13 @@ impl Split for Rinex {
             Rinex {
                 record: r0,
                 header: h0,
-                production: p0,
+                file_attributes: attr0,
                 comments: self.comments.clone(),
             },
             Rinex {
                 record: r1,
                 header: h1,
-                production: p1,
+                file_attributes: attr1,
                 comments: self.comments.clone(),
             },
         )
@@ -91,7 +91,7 @@ impl Split for Rinex {
             record,
             header: self.header.clone(),
             comments: self.comments.clone(),
-            production: self.production.clone(),
+            file_attributes: self.file_attributes.clone(),
         }
     }
 
@@ -128,10 +128,10 @@ impl Split for Rinex {
         records
             .iter()
             .map(|rec| Rinex {
+                record: rec.clone(),
                 header: self.header.clone(),
                 comments: self.comments.clone(),
-                production: self.production.clone(),
-                record: rec.clone(),
+                file_attributes: self.file_attributes.clone(),
             })
             .collect()
     }

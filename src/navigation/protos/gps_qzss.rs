@@ -6,7 +6,7 @@ use crate::{
         NavMessageType, Record as NavRecord,
     },
     prelude::{Constellation, Header, Record, Rinex, SV},
-    production::ProductionAttributes,
+    production::FileProdAttributes,
 };
 
 use itertools::Itertools;
@@ -286,7 +286,7 @@ impl Rinex {
     pub fn from_gps_qzss_messages(
         &self,
         header: Header,
-        attributes: Option<ProductionAttributes>,
+        attributes: Option<FileProdAttributes>,
         iterator: impl Iterator<Item = GpsQzssLnavProto>,
     ) -> Result<Self, Error> {
         // let major = header.version.major;
@@ -325,13 +325,13 @@ impl Rinex {
             header,
             comments: Default::default(),
             record: Record::NavRecord(record),
-            production: ProductionAttributes::default(),
+            file_attributes: FileProdAttributes::default(),
         };
 
         if let Some(attributes) = attributes {
-            rinex.production = attributes;
+            rinex.file_attributes = attributes;
         } else {
-            rinex.production = rinex.guess_production_attributes();
+            rinex.file_attributes = rinex.guess_production_attributes();
         }
 
         Ok(rinex)

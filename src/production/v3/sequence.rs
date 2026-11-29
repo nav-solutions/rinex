@@ -1,5 +1,5 @@
-/* File sequence: used to describe batch or day course some files represent. */
-use super::Error;
+//! File batch (sequence) number
+use crate::production::Error;
 
 #[cfg(feature = "serde")]
 use serde::Serialize;
@@ -10,13 +10,15 @@ use serde::Serialize;
 #[derive(Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize))]
 pub enum FileSequence {
-    /// This file is integrated in a file batch (# id)
+    /// This file is integrated in a batch (file number in serie)
     Batch(u8),
+
     /// This file represents a specific time frame of a daycourse.
     /// 0 means midnight to midnight +1h.
     /// 10 means midnight past 10h to +11h.
     /// And so forth.
     DayPortion(u8),
+
     /// This file represents an entire day course
     #[default]
     DayCourse,
@@ -35,12 +37,13 @@ impl std::str::FromStr for FileSequence {
             if value < 24 {
                 Ok(Self::DayPortion(value as u8))
             } else {
-                Err(Error::InvalidFileSequence)
+                Err(Error::FileSequenceDaySubdivision)
             }
         } else {
             let batch_id = content
                 .parse::<u8>()
-                .map_err(|_| Error::InvalidFileSequence)?;
+                .map_err(|_| Error::FileSequenceNumber)?;
+
             Ok(Self::Batch(batch_id))
         }
     }
@@ -50,6 +53,7 @@ impl std::str::FromStr for FileSequence {
 mod test {
     use super::FileSequence;
     use std::str::FromStr;
+
     #[test]
     fn file_sequence_parsing() {
         for (desc, expected) in [

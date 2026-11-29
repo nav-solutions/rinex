@@ -1,8 +1,8 @@
-use crate::ProductionAttributes;
+use crate::production::FileProdAttributes;
 
 use qc_traits::Split;
 
-impl Split for ProductionAttributes {
+impl Split for FileProdAttributes {
     fn split(&self, _t: hifitime::Epoch) -> (Self, Self)
     where
         Self: Sized,
@@ -10,11 +10,11 @@ impl Split for ProductionAttributes {
         let (mut a, mut b) = (self.clone(), self.clone());
 
         if let Some(details) = &mut a.v3_details {
-            details.batch = 0;
+            details.number = 0;
         }
 
         if let Some(details) = &mut b.v3_details {
-            details.batch = 1;
+            details.number = 1;
         }
 
         (a, b)

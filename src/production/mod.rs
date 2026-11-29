@@ -1,264 +1,422 @@
-/*
- * File Production infrastructure.
- * File production information are specified in RINEX files that were named
- * according to standard specifications.
- *
- * Two use cases of this module:
- *   1. When a RINEX was parsed succesfully, we attach Self
- *      if we do regocnized a standard name.
- *      This helps regenerating a filename that still follows the standards.
- *      If ProductionAttributes are not recognized, it is not that big of a deal.
- *      It just means it will be difficult to easily regenerate a filename that
- *      strictly follows the standards, because we will then miss some information
- *      like the country code.
- *
- *   2. In our file production API, we can pass ProductionAttributes
- *      to customize the production of this context.
- */
-
+//! File production infrastructure.
+//!
+//! Provides helpers to store the information transported by the
+//! file name itself, when arriving from files that follow the naming convention,
+//! or helper functions to generate files that follow the conventions,
+//! possibly even when arriving from files that originally did not.
 use thiserror::Error;
 
-mod ffu;
+use std::{ops::Deref, str::FromStr};
+
+use crate::prelude::RinexType;
+
 mod postponing;
-mod ppu;
-mod sequence;
 mod snapshot;
-mod source;
+mod v3;
 
-pub use ffu::FFU;
 pub use postponing::Postponing;
-pub use ppu::PPU;
 pub use snapshot::SnapshotMode;
-pub use source::DataSource;
+pub use v3::*;
 
+/// File Production [Error]s
 #[derive(Error, Debug)]
-/// File Production errors
 pub enum Error {
     #[error("filename does not follow naming conventions")]
     NonStandardFileName,
-    #[error("invalid file sequence")]
-    InvalidFileSequence,
-    #[error("invalid ffu format")]
-    InvalidFFU,
+
+    #[error("unknown RINEX format")]
+    UnknownFileType,
+
+    #[error("invalid file number (not a digit)")]
+    FileSequenceNumber,
+
+    #[error("invalid day subdivision")]
+    FileSequenceDaySubdivision,
+
+    #[error("invalid sampling interval (3 ascii expected)")]
+    SamplingIntervalLen,
+
+    #[error("invalid sampling interval digits (02U)")]
+    SamplingIntervalDigits,
+
+    /// SSSXX_YYYYDOY...
+    /// DOY are not digits
+    #[error("invalid day of year digits")]
+    DayofYearDigits,
+
+    /// SSSXX_YYYYDOYHH...
+    /// HH are not digits
+    #[error("invalid daily hour digits")]
+    DailyHoursDigits,
+
+    /// SSSXX_YYYYDOYHHMM...
+    /// MM are not digits
+    #[error("invalid daily minutes digits")]
+    DailyMinutesDigits,
+
+    #[error("invalid sampling interval termination (02U=unit)")]
+    SamplingIntervalUnit,
+
+    #[error("invalid file prod rate")]
+    ProductionRate,
+
+    #[error("invalid country code length: expecting 3 letters")]
+    CountryCodeLen,
+
+    #[error("invalid country code: expecting alphabetic letters")]
+    CountryCodeAlphabetic,
 }
 
-/// File production attributes. Used when generating
-/// RINEX data that follows standard naming conventions,
-/// or attached to data parsed from such files.
+/// [FileProdAttributes] allows to store
+/// information transported by the file name itself,
+/// for files that following the standard conventions.
+/// It also allows to generate or help generatel file names that follow
+/// the standard name conventions for users interetesd in file generation,
+/// possibly even when arriving from files that originally did not.
 #[derive(Debug, Default, Clone, PartialEq)]
-pub struct ProductionAttributes {
-    /// Name serves several roles which are type dependent.
-    /// - Non detailed OBS RINEX: this is usually the station name
-    ///   which can be named after a geodetic marker
-    /// - Non detailed NAV RINEX: station name
-    /// - CLK RINEX: name of the local clock
-    /// - IONEX: agency
+pub struct FileProdAttributes {
+    /// Readable name that serves different purposes depending
+    /// on the context.
+    ///
+    /// - This is the station, GNSS receiver or Marker name for
+    /// standardized Observation RINEX files.
+    /// - It is the station or marker name for standardized Navigation
+    /// RINEX files.
+    /// - It is the name of the local clock or agency
+    /// for standardized Clock RINEX files.
     pub name: String,
+
     /// Year of production
     pub year: u32,
+
     /// Production Day of Year (DOY)
     pub doy: u32,
-    /// Detailed production attributes that only apply to
-    /// modern Navigation or Observations (either Meteo or Observation) RINEx.
-    pub v3_details: Option<DetailedProductionAttributes>,
-    /// Optional Regional code present in IONEX file names.
-    /// 'G' means Global (World wide) TEC map(s).
-    pub region: Option<char>,
+
+    /// CRINEX is true when arriving from compressed observation files.
+    /// When arriving from non-compressed files and dumping to crinex files
+    /// (RNX2CRNX) we update this value conveniently.
+    /// This value is private to avoid decoherence when using the RNX2CRX
+    /// or CRX2RNX operations.
+    pub(crate) crinex: bool,
+
+    /// File format as [RinexType].
+    /// When parsing we do not deduce the parsing logic from that.
+    /// Which allows to parse files that do not follow the naming conventions,
+    /// and we will patch this value to avoid a coherence problem
+    /// and propose convenient helpers to the user.
+    /// It is impossible to convert one RINEX format to the other,
+    /// so it is illegal to make this value public.
+    pub(crate) format: RinexType,
+
+    /// Production details permitted by V3 (long) file names,
+    /// for example production country code.
+    /// This structure is defined when we arrive from a V3 (long) file name,
+    /// or when user wants to compose a V3/longer file name.
+    /// Whether it is zeroed or properly defined depends on the use case
+    /// and current context.
+    pub v3_details: Option<FileProdV3Details>,
 }
 
-#[derive(Debug, Default, Clone, PartialEq)]
-pub struct DetailedProductionAttributes {
-    /// Agency Country Code
-    pub country: String,
-    /// # in Batch if Self is part of a file serie
-    pub batch: u8,
-    /// Data source
-    pub data_src: DataSource,
-    /// PPU gives information on file production periodicity.
-    pub ppu: PPU,
-    /// FFU gives information on Observation sampling rate.
-    pub ffu: Option<FFU>,
-    /// Hour of first symbol (sampling, not publication)
-    pub hh: u8,
-    /// Minute of first symbol (sampling, not publication)
-    pub mm: u8,
-}
-
-impl ProductionAttributes {
-    /* filename generator */
-    pub(crate) fn rinex_short_format(name: &str, ddd: &str, yy: &str, ext: char) -> String {
-        format!("{}{}0.{}{}", &name, ddd, yy, ext,)
+impl FileProdAttributes {
+    /// Compose or augment current [FileProdAttributes] with
+    /// V3 [FileProdV3Details]. When arriving from V2 file names,
+    /// this implcitly means you want to transition to V3 (longer) file names.
+    pub fn with_v3_details(&self, details: FileProdV3Details) -> Self {
+        let mut s = self.clone();
+        s.v3_details = Some(details);
+        s
     }
-    /* filename generator */
-    pub(crate) fn rinex_long_format(
-        name: &str,
-        batch: u8,
-        country: &str,
-        src: char,
-        yyyy: &str,
-        ddd: &str,
-        hh: &str,
-        mm: &str,
-        ppu: &str,
-        ffu: Option<&str>,
-        fmt: &str,
-        ext: &str,
-    ) -> String {
-        if let Some(ffu) = ffu {
-            format!(
-                "{}{:02}{}_{}_{}{}{}{}_{}_{}_{}.{}",
-                name,
-                batch % 99,
-                country,
-                src,
-                yyyy,
-                ddd,
-                hh,
-                mm,
-                ppu,
-                ffu,
-                fmt,
-                ext,
-            )
+
+    /// Parses [Self] from readable file name.
+    /// In the parsing workflow, this is used when arriving from
+    /// local files named with a V2-like format.
+    ///
+    /// Past century < J2000 files will incorrectly be interpreted
+    pub fn from_v2_short_filename(filename: &str) -> Result<Self, Error> {
+        let filename = filename.trim().to_uppercase();
+
+        let offset = filename.find('.').unwrap_or(0);
+
+        if offset != 8 {
+            return Err(Error::NonStandardFileName);
+        };
+
+        // determine type of RINEX first
+        // because it determines how to parse the "name" field
+        let year = filename[offset + 1..offset + 3]
+            .parse::<u32>()
+            .map_err(|_| Error::NonStandardFileName)?;
+
+        let rtype = &filename[offset + 3..offset + 4];
+
+        let format = match rtype {
+            "N" | "G" => RinexType::NavigationData,
+            "M" => RinexType::NavigationData,
+            "O" => RinexType::ObservationData,
+            _ => {
+                return Err(Error::UnknownFileType);
+            },
+        };
+
+        Ok(Self {
+            format,
+            v3_details: None,
+            crinex: filename.ends_with('D'),
+            year: year + 2_000, // year uses 2 digit in old format
+            name: filename[..4].to_string(),
+            doy: {
+                filename[4..7]
+                    .parse::<u32>()
+                    .map_err(|_| Error::NonStandardFileName)?
+            },
+        })
+    }
+
+    /// Parses [Self] from readable file name.
+    /// In the parsing workflow, this is used when arriving from
+    /// local files named with a V3-like format.
+    pub fn from_v3_long_filename(filename: &str) -> Result<Self, Error> {
+        let filename = filename.to_uppercase();
+
+        let offset = filename.find('.').unwrap_or(0);
+
+        if offset < 30 {
+            return Err(Error::NonStandardFileName);
+        };
+
+        let year = filename[12..16]
+            .parse::<u32>()
+            .map_err(|_| Error::NonStandardFileName)?;
+
+        let batch = filename[5..6]
+            .parse::<u8>()
+            .map_err(|_| Error::NonStandardFileName)?;
+
+        // determine type of RINEX first
+        // because it determines how to parse the "name" field
+        let rtype = &filename[offset + 3..offset + 4];
+
+        let format = match &filename[33..35] {
+            "MM" => RinexType::MeteoData,
+            "MO" => RinexType::ObservationData,
+            "MN" => RinexType::NavigationData,
+            _ => {
+                return Err(Error::UnknownFileType);
+            },
+        };
+
+        Ok(Self {
+            year,
+            format,
+            crinex: filename.contains(".CRX"),
+            name: filename[..3].to_string(),
+            doy: {
+                filename[16..19]
+                    .parse::<u32>()
+                    .map_err(|_| Error::DayofYearDigits)?
+            },
+            v3_details: Some(FileProdV3Details {
+                number: 0,
+                country: FileProdCountryCode::new(&filename[6..9]).unwrap(),
+                rate: FileProdRate::from_str(&filename[24..27])?,
+                source: FileDataSource::from_str(&filename[10..11])?,
+                hh: {
+                    filename[19..21]
+                        .parse::<u8>()
+                        .map_err(|_| Error::DailyHoursDigits)?
+                },
+                mm: {
+                    filename[21..23]
+                        .parse::<u8>()
+                        .map_err(|_| Error::DailyMinutesDigits)?
+                },
+                sampling_interval: match offset {
+                    34 => Some(FileSamplingInterval::from_str(&filename[28..32])?),
+                    _ => None, // NAV FILE case
+                },
+            }),
+        })
+    }
+}
+
+impl std::str::FromStr for FileProdAttributes {
+    type Err = Error;
+
+    /// Parses [FileProdAttributes] from readable string.
+    /// This is used when arriving from a local file, to identify
+    /// information transported by file name itself.
+    ///
+    /// This method is case insensitive and latches upper case ASCII only.
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        if value.len() < 13 {
+            Self::from_v2_short_filename(value)
         } else {
-            format!(
-                "{}{:02}{}_{}_{}{}{}{}_{}_{}.{}",
-                name,
-                batch % 99,
-                country,
-                src,
-                yyyy,
-                ddd,
-                hh,
-                mm,
-                ppu,
-                fmt,
-                ext,
-            )
+            Self::from_v3_long_filename(value)
         }
     }
 }
 
-impl std::str::FromStr for ProductionAttributes {
-    type Err = Error;
-    fn from_str(fname: &str) -> Result<Self, Self::Err> {
-        let fname = fname.to_uppercase();
-        if fname.len() < 13 {
-            let offset = fname.find('.').unwrap_or(0);
-            if offset != 8 {
-                return Err(Error::NonStandardFileName);
-            };
+impl std::fmt::Display for FileProdAttributes {
+    /// Formats [FileProdAttributes] following standard naming conventions.
+    /// Automatically adapts to either V2 (shorter) or V3 (longer) use cases,
+    /// generating possibly longer results.
+    /// This method only generates _upper case_ ASCII.
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match &self.v3_details {
+            Some(details) => {
+                // file extension is defined by the RINEX format.
+                // For example ".rnx"
+                let ext = if self.crinex { "crx" } else { "rnx" };
 
-            // determine type of RINEX first
-            // because it determines how to parse the "name" field
-            let year = fname[offset + 1..offset + 3]
-                .parse::<u32>()
-                .map_err(|_| Error::NonStandardFileName)?;
+                let fmt = match self.format {
+                    RinexType::MeteoData => "MM",
+                    RinexType::ClockData => "CLK",
+                    RinexType::ObservationData => "MO",
+                    RinexType::NavigationData => "MN",
+                    // TODO moved to separete crate
+                    RinexType::AntennaData => "AT",
+                };
 
-            let rtype = &fname[offset + 3..offset + 4];
-            let name_offset = match rtype {
-                "I" => 3usize, // only 3 digits on IONEX
-                _ => 4usize,
-            };
-
-            Ok(Self {
-                year: year + 2_000, // year uses 2 digit in old format
-                name: fname[..name_offset].to_string(),
-                doy: {
-                    fname[4..7]
-                        .parse::<u32>()
-                        .map_err(|_| Error::NonStandardFileName)?
-                },
-                region: match rtype {
-                    "I" => fname.chars().nth(3),
-                    _ => None,
-                },
-                v3_details: None,
-            })
-        } else {
-            let offset = fname.find('.').unwrap_or(0);
-            if offset < 30 {
-                return Err(Error::NonStandardFileName);
-            };
-
-            let year = fname[12..16]
-                .parse::<u32>()
-                .map_err(|_| Error::NonStandardFileName)?;
-
-            let batch = fname[5..6]
-                .parse::<u8>()
-                .map_err(|_| Error::NonStandardFileName)?;
-
-            // determine type of RINEX first
-            // because it determines how to parse the "name" field
-            let rtype = &fname[offset + 3..offset + 4];
-            let name_offset = match rtype {
-                "I" => 3usize, // only 3 digits on IONEX
-                _ => 4usize,
-            };
-
-            Ok(Self {
-                year,
-                name: fname[..name_offset].to_string(),
-                doy: {
-                    fname[16..19]
-                        .parse::<u32>()
-                        .map_err(|_| Error::NonStandardFileName)?
-                },
-                region: None, // IONEX files only use a short format
-                v3_details: Some(DetailedProductionAttributes {
-                    batch,
-                    country: fname[6..9].to_string(),
-                    ppu: PPU::from_str(&fname[24..27])?,
-                    data_src: DataSource::from_str(&fname[10..11])?,
-                    hh: {
-                        fname[19..21]
-                            .parse::<u8>()
-                            .map_err(|_| Error::NonStandardFileName)?
+                // formatting case depends on the definition of a sampling rate or not.
+                // Which does not exist for NAVIGATION files.
+                match details.sampling_interval {
+                    Some(interval) => {
+                        write!(
+                            f,
+                            "{}{:02}{}_{}_{:04}{:03}{}{}_{}_{}_{}.{}",
+                            self.name,
+                            details.number % 99,
+                            details.country.deref(),
+                            details.source,
+                            self.year,
+                            self.doy,
+                            details.hh,
+                            details.mm,
+                            details.rate,
+                            interval,
+                            fmt,
+                            ext,
+                        )
                     },
-                    mm: {
-                        fname[21..23]
-                            .parse::<u8>()
-                            .map_err(|_| Error::NonStandardFileName)?
+                    _ => {
+                        write!(
+                            f,
+                            "{}{:02}{}_{}_{:04}{:03}{}{}_{}_{}.{}",
+                            self.name,
+                            details.number % 99,
+                            details.country.deref(),
+                            details.source,
+                            self.year,
+                            self.doy,
+                            details.hh,
+                            details.mm,
+                            details.rate,
+                            fmt,
+                            ext,
+                        )
                     },
-                    ffu: match offset {
-                        34 => Some(FFU::from_str(&fname[28..32])?),
-                        _ => None, // NAV FILE case
-                    },
-                }),
-            })
+                }
+            },
+            _ => {
+                // reformats to two digits correctly,
+                // which is actually not needed when arriving from V2 files that do
+                // not follow the naming conventions.
+                let mut year = self.year;
+
+                if year >= 2000 {
+                    year -= 2000;
+                } else {
+                    year -= 1900;
+                }
+
+                write!(f, "{}{:03}O.{}", self.name, self.doy, year)
+            },
         }
     }
 }
 
 #[cfg(test)]
 mod test {
-    use super::DetailedProductionAttributes;
-    use super::ProductionAttributes;
-    use super::{DataSource, FFU, PPU};
+    use crate::production::{FileProdAttributes, FileProdV3Details, FileSamplingInterval};
 
     use hifitime::Unit;
     use std::str::FromStr;
+
     #[test]
-    fn short_rinex_filenames() {
-        for (filename, name, year, doy) in [
-            ("AJAC3550.21O", "AJAC", 2021, 355),
-            ("AJAC3550.21D", "AJAC", 2021, 355),
-            ("KOSG0010.15O", "KOSG", 2015, 1),
-            ("rovn0010.21o", "ROVN", 2021, 1),
-            ("barq071q.19o", "BARQ", 2019, 71),
-            ("VLNS0010.22D", "VLNS", 2022, 1),
+    fn parsing_short() {
+        for (filename, name, year, doy, crinex) in [
+            ("AJAC3550.21O", "AJAC", 2021, 355, false),
+            ("AJAC3550.21D", "AJAC", 2021, 355, true),
+            ("KOSG0010.15O", "KOSG", 2015, 1, false),
+            ("rovn0010.21o", "ROVN", 2021, 1, false),
+            ("barq071q.19o", "BARQ", 2019, 71, false),
+            ("VLNS0010.22D", "VLNS", 2022, 1, false),
         ] {
-            println!("Testing RINEX filename \"{}\"", filename);
+            debug!("Parsing short name: '{}'", filename);
+            let attrs = FileProdAttributes::from_str(filename).unwrap();
+            assert_eq!(attrs.name, name);
+            assert_eq!(attrs.year, year);
+            assert_eq!(attrs.doy, doy);
+            assert_eq!(attrs.crinex, crinex);
+            assert!(
+                attrs.v3_details.is_none(),
+                "should not be defined for V2 files"
+            );
+        }
+    }
+
+    #[test]
+    fn parsing_long_obs() {
+        for (filename, name, year, doy, detail) in [(
+            "ACOR00ESP_R_20213550000_01D_30S_MO.rnx",
+            "ACOR",
+            2021,
+            355,
+            DetailedProductionAttributes {
+                country: "ESP".to_string(),
+                batch: 0,
+                data_src: FileDataSource::Receiver,
+                rate: FileProdRate::Daily,
+                hh: 0,
+                mm: 0,
+                crinex: false,
+                interval: Some(SamplingInterval {
+                    value: 30,
+                    unit: Unit::Second,
+                }),
+            },
+        )] {
+            debug!("Parsing filename \"{}\"", filename);
             let attrs = ProductionAttributes::from_str(filename).unwrap();
             assert_eq!(attrs.name, name);
             assert_eq!(attrs.year, year);
             assert_eq!(attrs.doy, doy);
+            assert_eq!(attrs.v3_details, Some(detail));
         }
     }
+
     #[test]
-    fn long_rinex_filenames() {
+    fn parsing_long_crinex() {
         for (filename, name, year, doy, detail) in [
+            (
+                "KMS300DNK_R_20221591000_01H_30S_MO.crx",
+                "KMS3",
+                2022,
+                159,
+                DetailedProductionAttributes {
+                    country: "DNK".to_string(),
+                    batch: 0,
+                    data_src: FileDataSource::Receiver,
+                    rate: FileProdRate::Daily,
+                    hh: 10,
+                    mm: 0,
+                    crinex: true,
+                    interval: Some(SamplingInterval {
+                        value: 30,
+                        unit: Unit::Second,
+                    }),
+                },
+            ),
             (
                 "ACOR00ESP_R_20213550000_01D_30S_MO.crx",
                 "ACOR",
@@ -271,43 +429,11 @@ mod test {
                     ppu: PPU::Daily,
                     hh: 0,
                     mm: 0,
+                    crinex: true,
                     ffu: Some(FFU {
                         val: 30,
                         unit: Unit::Second,
                     }),
-                },
-            ),
-            (
-                "KMS300DNK_R_20221591000_01H_30S_MO.crx",
-                "KMS3",
-                2022,
-                159,
-                DetailedProductionAttributes {
-                    country: "DNK".to_string(),
-                    batch: 0,
-                    data_src: DataSource::Receiver,
-                    ppu: PPU::Hourly,
-                    hh: 10,
-                    mm: 0,
-                    ffu: Some(FFU {
-                        val: 30,
-                        unit: Unit::Second,
-                    }),
-                },
-            ),
-            (
-                "AMEL00NLD_R_20210010000_01D_MN.rnx",
-                "AMEL",
-                2021,
-                1,
-                DetailedProductionAttributes {
-                    country: "NLD".to_string(),
-                    batch: 0,
-                    data_src: DataSource::Receiver,
-                    hh: 0,
-                    mm: 0,
-                    ppu: PPU::Daily,
-                    ffu: None,
                 },
             ),
             (
@@ -322,6 +448,7 @@ mod test {
                     ppu: PPU::Daily,
                     hh: 0,
                     mm: 0,
+                    crinex: false,
                     ffu: Some(FFU {
                         val: 30,
                         unit: Unit::Second,
@@ -346,8 +473,37 @@ mod test {
                     }),
                 },
             ),
+        ] {
+            debug!("Parsing filename \"{}\"", filename);
+            let attrs = ProductionAttributes::from_str(filename).unwrap();
+            assert_eq!(attrs.name, name);
+            assert_eq!(attrs.year, year);
+            assert_eq!(attrs.doy, doy);
+            assert_eq!(attrs.v3_details, Some(detail));
+        }
+    }
+
+    #[test]
+    fn parsing_long_obs() {
+        for (filename, name, year, doy, detail) in [
             (
-                "ESBC00DNK_R_20201772223_01D_30S_MO.crx.gz",
+                "AMEL00NLD_R_20210010000_01D_MN.rnx",
+                "AMEL",
+                2021,
+                1,
+                DetailedProductionAttributes {
+                    country: "NLD".to_string(),
+                    batch: 0,
+                    data_src: DataSource::Receiver,
+                    hh: 0,
+                    mm: 0,
+                    crinex: false,
+                    ppu: PPU::Daily,
+                    ffu: None,
+                },
+            ),
+            (
+                "ESBC00DNK_R_20201772223_01D_30S_MO.rnx.gz",
                 "ESBC",
                 2020,
                 177,
@@ -401,11 +557,62 @@ mod test {
                 },
             ),
         ] {
-            println!("Testing RINEX filename \"{}\"", filename);
+            debug!("Parsing filename \"{}\"", filename);
             let attrs = ProductionAttributes::from_str(filename).unwrap();
             assert_eq!(attrs.name, name);
             assert_eq!(attrs.year, year);
             assert_eq!(attrs.doy, doy);
+            assert_eq!(attrs.v3_details, Some(detail));
+        }
+    }
+
+    #[test]
+    fn parsing_long_meteo() {
+        for (filename, name, year, doy, detail) in [
+            (
+                "POTS00DEU_R_20232540000_01D_05M_MM.rnx.gz",
+                "POTS00",
+                2023,
+                254,
+                FileProdV3Details {
+                    country: "DEU".to_string(),
+                    hh: 0,
+                    mm: 0,
+                    number: 0,
+                    rate: FileProdRate::Daily,
+                    source: DataSource::Receiver,
+                    sampling_interval: Some(FileSamplingInterval {
+                        value: 5,
+                        unit: Unit::Minute,
+                    }),
+                },
+            ),
+            (
+                "ESBC00DNK_S_20201772344_01H_15M_MN.rnx.gz",
+                "ESBC00",
+                2020,
+                177,
+                FileProdV3Details {
+                    country: "DEU".to_string(),
+                    hh: 23,
+                    mm: 44,
+                    number: 0,
+                    rate: FileProdRate::Hourly,
+                    source: DataSource::Stream,
+                    sampling_interval: Some(FileSamplingInterval {
+                        value: 5,
+                        unit: Unit::Minute,
+                    }),
+                },
+            ),
+        ] {
+            debug!("Parsing filename \"{}\"", filename);
+            let attrs = ProductionAttributes::from_str(filename).unwrap();
+            assert_eq!(attrs.name, name);
+            assert_eq!(attrs.year, year);
+            assert_eq!(attrs.doy, doy);
+            assert_eq!(attrs.crinex, false);
+            assert_eq!(attrs.format, RinexType::MeteoData);
             assert_eq!(attrs.v3_details, Some(detail));
         }
     }
