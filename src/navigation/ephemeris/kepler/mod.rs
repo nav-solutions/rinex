@@ -1,5 +1,5 @@
 use crate::{
-    constants::Constants,
+    // constants::Constants,
     navigation::Ephemeris,
     prelude::{nav::Orbit, Constellation, Epoch, SV},
 };
@@ -83,11 +83,10 @@ pub struct Perturbations {
 impl Kepler {
     /// Reconstructs satellite [Almanach] from satellite [Kepler]ian ephemeris
     pub fn to_almanach(&self, sv: SV, toe_seconds: u32, af0: f64, af1: f64) -> Almanach {
-        let mu = Constants::gm(sv);
-
-        let n0 = (mu / self.a.powi(3)).sqrt();
-        let a = mu / (n0 + self.dn).powi(2);
-        let a = a.powf(0.3);
+        // let mu = Constants::gm(sv);
+        // let n0 = (mu / self.a.powi(3)).sqrt();
+        // let a = mu / (n0 + self.dn).powi(2);
+        // let a = a.powf(0.3);
 
         // let di = self.i_0 + self.i_dot * dt;
         let di = Default::default(); // TODO

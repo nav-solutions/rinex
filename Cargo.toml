@@ -129,7 +129,7 @@ optional = true
 
 [dependencies.gnss-protos]
 git = "https://github.com/nav-solutions/gnss-protos"
-rev = "3b32d5689bab3b8af2238c06c58d1dbf06e97e29"
+rev = "0eda1eb0d23e252183813daa9904c279e155f049"
 optional = true
 features = ["gps", "galileo"]
 

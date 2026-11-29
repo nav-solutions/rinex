@@ -19,8 +19,9 @@ use gnss_protos::gps::lnav::GpsQzssLnavSubframe4;
 use log::{debug, error};
 
 impl Rinex {
-    /// Reconstructs a [GpsQzss30Message] burst at desired point in time
-    /// of the provided temporal arc.
+    /// Reconstructs a 1500-bit [GpsQzssLnavProto] burst at each point in time
+    /// of the provided temporal arc for which a valid ephemeris frame
+    /// applies for any given GPS or QZSS satellite.
     ///
     /// When reconstructing the burst, the first 18s composed of EPH-1, 2 and 3
     /// can be fully reconstructed. ALM-4 and ALM-5 depends where we are in the
@@ -55,113 +56,124 @@ impl Rinex {
     ///
     /// ```
     /// use rinex::{
-    ///     prelude::Rinex,
+    ///     prelude::{
+    ///         SV,
+    ///         Rinex,
+    ///         Duration,
+    ///         Constellation,
+    ///     },
     ///     navigation::{
-    ///         GpsQzssEphCompositionOpts,
+    ///         GpsQzssLnavCompositionOpts,
     ///     },
     /// };
     ///
-    /// use hifitime::prelude::{
-    ///     TimeSeries,
-    ///     Unit,
+    /// use gnss_protos::gps::lnav::{
+    ///     GPS_LNAV_SUBFRAME_DURATION_S,
+    ///     GPS_LNAV_FRAME_DURATION_S,
+    ///     gps_temporal_arc,
     /// };
     ///
-    /// use gnss_protos::gps::GPS_SUBFRAME_DURATION_S;
-    ///  
     /// // load GPS (only, v2)
     /// let rinex = Rinex::from_gzip_file("data/NAV/V2/cbw10010.21n.gz")
     ///     .unwrap();
     ///
-    /// // in this simple example, we will focus on G15 and G24
-    /// // and compose slightly different bits for each of them
+    /// // example
+    /// const G15 : SV = SV::new(Constellation::GPS, 15);
+    ///
+    /// // in this simple example, we will focus on G15 and others.
+    /// // This demo composes a simple pattern in the bit stream
     /// let (mut g15_alert, g15_as) = (false, true);
     /// let (mut others_alert, others_as) = (true, false);
     ///
-    /// // First point does not have to be aligned with the file,
-    /// // we can compose a burst for every instant where a valid ephemeris
-    /// // can be selected
-    /// let t0 = rinex.first_epoch() - 2.0 * Duration::seconds(60);
+    /// // You can use the provided method to design a GPS synchronous temporal arc.
+    /// // This is totally arbitrary. If you do that, the navigation bit stream
+    /// // to be synthesized is compatible with the true physical signal.
+    /// let arc = gps_temporal_arc(
+    ///     // arbitrary starting point, all instants covered by
+    ///     // ephemeris frames may generate a burst.
+    ///     // Here we use the first instant described by this file, for simplicity.
+    ///     // If you stretch this arc it will generate more data.
+    ///     rinex.first_epoch().unwrap(),
     ///
-    /// // Arc duration: 2 minuts, we get one subframe every 6s,
-    /// // avoids generating too many points.
-    /// let t0 = rinex.first_epoch() - 2.0 * Duration::seconds(60);
+    ///     // This method will generate a lot of data (1500bits per iteration)
+    ///     Duration::from_hours(1.0),
     ///
-    /// // This arc is therefore not aligned with GPS period,
-    /// // synthesized signal is not 100% realistic.
-    /// // It still uses the correct +6s interval between each subframes,
-    /// // which is correct.
-    /// let temporal_arc = TimeSeries::inclusive(
-    ///     t0,
-    ///     t0 + 120.0 * Unit::Second,
-    ///     6.0 * Unit::Second,
-    ///
+    ///     // this is mandatory if you intend to generate a physically
+    ///     // valid bit stream
+    ///     Duration::from_seconds(GPS_LNAV_FRAME_DURATION_S as f64),
     /// );
     ///
-    /// // Attempt to reconstruct a 30s burst at every instant of this arc
-    /// for message_30s in rinex.to_gps_qzss_messages(
-    ///     temporal_arc,
+    /// // This method reconstructs a 30s GPS/QZSS navigation bit stream (1500 bits)
+    /// // at every point in the temporal arc where a valid ephemeris is found
+    /// // for that satellite.
+    /// for message in rinex.to_gps_qzss_lnav_proto(
+    ///     arc,
     ///     |(satellite, t_tx)| {
+    ///
     ///         // for any burst we are about to synthesize,
     ///         // you can compose and customize every single bits,
     ///         // which is particularly useful for reserved bits.
-    ///         let opts = GpsQzssCompositionOpts {
+    ///         let opts = GpsQzssLnavCompositionOpts {
     ///             satellite,
     ///             epoch: t_tx,
     ///             alert: {
-    ///                 if satellite == g15 {
-    ///                     g15_alert // simple pattern
+    ///                 if satellite == G15 {
+    ///                     g15_alert // demo pattern
     ///                 } else {
-    ///                     others_alert // simple pattern
+    ///                     others_alert // demo pattern
     ///                 }
     ///             },
     ///             anti_spoofing: {
-    ///                 if satellite == g15 {
-    ///                     g15_as // simple pattern
+    ///                 if satellite == G15 {
+    ///                     g15_as // demo pattern
     ///                 } else {
-    ///                     others_as // simple pattern
+    ///                     others_as // demo pattern
     ///                 }
     ///             },
     ///
-    ///             // TLM-1 attached to EPH-1
+    ///             // TLM to be attached to EPH-1
     ///             tlm_1: Default::default(),
     ///
-    ///             // TLM-2 attached to EPH-2
+    ///             // TLM to be attached to EPH-2
     ///             tlm_2: Default::default(),
     ///
-    ///             // TLM-3 attached to EPH-3
+    ///             // TLM to be attached to EPH-3
     ///             tlm_3: Default::default(),
     ///
-    ///             // TLM-4 attached to ALM-4
+    ///             // TLM to be attached to ALM-4
     ///             tlm_4: Default::default(),
     ///
     ///             // ALM-4 composition options.
-    ///             // You can provide it yourself by doing this.
-    ///             // In this simple example, we will insert zeros
-    ///             // at ALM-4.
+    ///             // If you have an external databse, you could provide it here.
+    ///             // The following example will bypass the reconstruction logic, and
+    ///             // simply insert zeros in the almanach page. The resulting bit stream
+    ///             // remains compatible with real time navigation, because Almanach pages
+    ///             // do not serve that purpose.
+    ///             // If you pass no information here (by providing None),
+    ///             // the method will try its best to compose a realistic almanach page.
     ///             alm_4: Some(Default::default()),
     ///
-    ///             // TLM-5 attached to ALM-5
+    ///             // TLM to be attached to ALM-5
     ///             tlm_5: Default::default(),
     ///
     ///             // ALM-5 composition options.
-    ///             // You can have our synthesizer try to reconstruct
-    ///             // ALM-5 pages correctly. It will work for some of the
-    ///             // bits but not 100% and that depends where
-    ///             // we are right now in the GPS period.
+    ///             // If you have an external databse, you could provide it here.
+    ///             // The following example will bypass the reconstruction logic, and
+    ///             // simply insert zeros in the almanach page. The resulting bit stream
+    ///             // remains compatible with real time navigation, because Almanach pages
+    ///             // do not serve that purpose.
+    ///             // If you pass no information here (by providing None),
+    ///             // the method will try its best to compose a realistic almanach page.
+    ///             // This is what this examples does.
     ///             alm_5: None,
     ///         };
     ///
     ///         opts
     ///     })
     /// {
-    ///     match message_30s {
-    ///         Some(message) => {
-    ///
-    ///         },
-    ///         None => {
-    ///         
-    ///         },
-    ///     }
+    ///        // message can now be encoded to binary.
+    ///        // If you are able to corretly CDMA modulate "message",
+    ///        // you can then synthesize a realistic signal.
     /// }
     /// ```
     #[cfg(feature = "nav")]
@@ -195,19 +207,17 @@ impl Rinex {
                                 debug!("{} ({}) - selected ephemeris: {}", t_arc, sv, sel.toc);
                             }
 
-                            let mut opts = composer((sv, t_arc));
+                            let opts = composer((sv, t_arc));
 
                             match sel.eph.to_gps_qzss_lnav_proto(opts) {
-                                Ok(mut msg) => {
+                                Ok(msg) => {
                                     // Handles P18 special case
                                     // if user did not provide alm_4
                                     // we compose the burst of information from
                                     // other frames or file header, depending on file revision.
                                     if opts.alm_4.is_none() {
                                         match msg.frame.alm_4().subframe.as_alm4() {
-                                            Some(GpsQzssLnavSubframe4::IonosphereUtc(
-                                                mut iono_utc,
-                                            )) => {
+                                            Some(GpsQzssLnavSubframe4::IonosphereUtc(iono_utc)) => {
                                                 // iono_utc.alpha = f64 x4
                                                 // iono_utc.beta = f64 x4
                                                 // iono_utc.a0 = utc_bias
@@ -275,19 +285,19 @@ impl Rinex {
     /// - Navigation [Rinex] file.
     pub fn from_gps_qzss_messages(
         &self,
-        mut header: Header,
+        header: Header,
         attributes: Option<ProductionAttributes>,
         iterator: impl Iterator<Item = GpsQzssLnavProto>,
     ) -> Result<Self, Error> {
-        let major = header.version.major;
+        // let major = header.version.major;
 
-        let mut record = NavRecord::default();
+        let record = NavRecord::default();
 
         // for item in iterator {
         //     match item.satellite.constellation {
         //         Constellation::GPS | Constellation::QZSS => {
         //             // proceed
-        //             match Ephemeris::from_gps_qzss_eph_message(item) {
+        //             match Ephemeris::from_gps_qzss_lnav_proto(item) {
         //                 Ok((epoch, ephemeris)) => {
         //                     let key = NavKey {
         //                         epoch: item.epoch,

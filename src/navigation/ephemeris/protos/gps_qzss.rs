@@ -19,13 +19,15 @@ use gnss_protos::{
         GpsQzssLnavHow, GpsQzssLnavReservedSubframe, GpsQzssLnavSatelliteHealth,
         GpsQzssLnavSubframe, GpsQzssLnavSubframe1, GpsQzssLnavSubframe2, GpsQzssLnavSubframe3,
         GpsQzssLnavSubframe4, GpsQzssLnavSubframe5, GpsQzssLnavSubframeEnum, GpsQzssLnavSubframeId,
-        GpsQzssLnavTelemetry, GPS_LNAV_SUBFRAME_DURATION_S, GPS_LNAV_TOC_TOE_LSB_S,
-        GPS_LNAV_WEEK_ROLLOVER,
+        GpsQzssLnavTelemetry, GPS_LNAV_SUBFRAME_DURATION_S, GPS_LNAV_WEEK_ROLLOVER,
     },
 };
 
 #[cfg(feature = "log")]
 use log::error;
+
+#[cfg(doc)]
+use crate::prelude::Rinex;
 
 /// RINEX describes an unknown transmission time with 0.9999E9.
 /// Any |t_tm| greater than this threshold cannot be a valid transmission time.
@@ -63,22 +65,6 @@ fn closest_epoch(seconds: u32, t_tx: Epoch) -> Epoch {
 /// which is required to recover the week number of ToC and ToE when decoding.
 fn within_half_week(lhs: Epoch, rhs: Epoch) -> bool {
     (lhs - rhs).abs() <= (SECONDS_PER_WEEK / 2) as f64 * Unit::Second
-}
-
-/// Converts a RINEX duration (in seconds) to an integer number of seconds,
-/// only if it is an exact multiple of `lsb_s` within the week.
-fn quantized_seconds_of_week(seconds: f64, lsb_s: u32) -> Option<u32> {
-    if seconds.fract() != 0.0 || seconds < 0.0 || seconds >= SECONDS_PER_WEEK as f64 {
-        return None;
-    }
-
-    let seconds = seconds as u32;
-
-    if seconds % lsb_s != 0 {
-        return None;
-    }
-
-    Some(seconds)
 }
 
 /// Returns the fit interval (in hours) as written in RINEX,
@@ -432,8 +418,11 @@ impl Ephemeris {
     /// to be encoded.
     ///
     /// The last 12s of this 30s burst cannot be fully reconstructed from
-    /// the RINEX [Ephemeris] frame, you can pass that part using the composition
-    /// options, otherwise we will insert zeros in the recovered bit stream.
+    /// the RINEX [Ephemeris] frame, you can compose those bits externally,
+    /// otherwise this method can only replace them with zeros.
+    /// When operated at the RINEX file level, with [Rinex::to_gps_qzss_lnav_proto],
+    /// we use some of the information described by the entire file to compose some of those
+    /// bits, yet once again only part of them can be reconstructed.
     ///
     /// ## Time management
     ///
@@ -462,7 +451,7 @@ impl Ephemeris {
     ///
     /// use rinex::navigation::{
     ///     Ephemeris,
-    ///     GpsQzssCompositionOpts,
+    ///     GpsQzssLnavCompositionOpts,
     /// };
     ///
     /// use gnss_protos::gps::lnav::{
@@ -482,7 +471,7 @@ impl Ephemeris {
     ///
     /// for (key, ephemeris) in rinex.nav_ephemeris_frames_iter() {
     ///
-    ///     let opts = GpsQzssCompositionOpts {
+    ///     let opts = GpsQzssLnavCompositionOpts {
     ///         // this should will be required by your CDMA modulator.
     ///         // Also this is the "identity" of the signal source
     ///         satellite: key.sv,
@@ -546,29 +535,29 @@ impl Ephemeris {
     ///     };
     ///
     ///     let msg = ephemeris
-    ///         .to_gps_qzss_message(opts)
+    ///         .to_gps_qzss_lnav_proto(opts)
     ///         .unwrap();
     ///
     ///     // Verifies correctness in ToW progression (always true).
     ///     assert_eq!(
-    ///         msg.eph_2().how.tow - msg.eph_1().how.tow,
+    ///         msg.frame.eph_2().how.tow - msg.frame.eph_1().how.tow,
     ///         GPS_LNAV_SUBFRAME_DURATION_S,
     ///     );
     ///     assert_eq!(
-    ///         msg.eph_3().how.tow - msg.eph_2().how.tow,
+    ///         msg.frame.eph_3().how.tow - msg.frame.eph_2().how.tow,
     ///         GPS_LNAV_SUBFRAME_DURATION_S,
     ///     );
     ///     assert_eq!(
-    ///         msg.alm_4().how.tow - msg.eph_3().how.tow,
+    ///         msg.frame.alm_4().how.tow - msg.frame.eph_3().how.tow,
     ///         GPS_LNAV_SUBFRAME_DURATION_S,
     ///     );
     ///     assert_eq!(
-    ///         msg.alm_5().how.tow - msg.alm_4().how.tow,
+    ///         msg.frame.alm_5().how.tow - msg.frame.alm_4().how.tow,
     ///         GPS_LNAV_SUBFRAME_DURATION_S,
     ///     );
     ///
     ///     // reciprocal (RINEX [Ephemeris] frame, and its ToC)
-    ///     let (toc, decoded) = Ephemeris::from_gps_qzss_message(msg)
+    ///     let (toc, decoded) = Ephemeris::from_gps_qzss_lnav_proto(msg)
     ///         .unwrap();
     ///
     ///     assert_eq!(toc, key.epoch);
@@ -591,25 +580,14 @@ impl Ephemeris {
         // ToC: seconds within its own GPST week
         let toc_gpst = opts.epoch.to_time_scale(TimeScale::GPST);
         let toc_nanos = toc_gpst.to_time_of_week().1;
-
-        if toc_nanos % NANOSECONDS_PER_SECOND != 0 {
-            return Err(Error::InvalidToC);
-        }
-
-        let toc_s = quantized_seconds_of_week(
-            (toc_nanos / NANOSECONDS_PER_SECOND) as f64,
-            GPS_LNAV_TOC_TOE_LSB_S,
-        )
-        .ok_or(Error::InvalidToC)?;
+        let toc_s = (toc_nanos / NANOSECONDS_PER_SECOND) as u32;
 
         // ToE: seconds within the RINEX week
         let toe_week = self.get_week().ok_or(Error::MissingToE)?;
-        let toe_s = self.get_orbit_f64("toe").ok_or(Error::MissingToE)?;
 
-        let toe_s =
-            quantized_seconds_of_week(toe_s, GPS_LNAV_TOC_TOE_LSB_S).ok_or(Error::InvalidToE)?;
+        let toe_s = self.get_orbit_f64("toe").ok_or(Error::MissingToE)?.round() as u64;
 
-        let toe_gpst = gpst_epoch(toe_week, toe_s as u64);
+        let toe_gpst = gpst_epoch(toe_week, toe_s);
 
         // Transmission time: t_tm is relative to the week of ToE,
         // it may be negative or exceed one week.
@@ -676,7 +654,7 @@ impl Ephemeris {
 
         let mut subframe2 = GpsQzssLnavSubframe2::default()
             .with_aodo(0) // TODO: AoDo is not described in RINEX
-            .with_toe_seconds(toe_s)
+            .with_toe_seconds(toe_s as u32)
             .with_mean_anomaly_radians(m0_rad)
             .with_crs_meters(crs_m)
             .with_iode(iode)

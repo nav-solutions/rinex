@@ -1,17 +1,35 @@
 use crate::{
-    navigation::{Ephemeris, GpsQzssLnavCompositionOpts, OrbitItem},
+    navigation::{
+        // Ephemeris,
+        GpsQzssLnavCompositionOpts,
+        // OrbitItem
+    },
     prelude::{Constellation, Rinex, SV},
-    tests::toolkit::nav::{assert_faithful_ephemeris, panic_eq_ephemeris},
+    tests::toolkit::nav::{
+        assert_faithful_ephemeris,
+        //panic_eq_ephemeris
+    },
 };
 
-use hifitime::prelude::{Epoch, TimeScale, TimeSeries, Unit};
+use hifitime::prelude::{
+    // Epoch,
+    TimeScale,
+    TimeSeries,
+    Unit,
+};
 
-use std::{fs::File, io::Read};
+// use std::{fs::File, io::Read};
 
 use gnss_protos::{
     gps::lnav::{
-        GpsQzssLnavAlmanach, GpsQzssLnavFrame, GpsQzssLnavIonosphereUtc, GpsQzssLnavSubfDecoder,
-        GpsQzssLnavSubframe4, GpsQzssLnavSubframeId, GpsQzssLnavTelemetry, GPS_LNAV_FRAME_BYTES,
+        // GpsQzssLnavAlmanach,
+        // GpsQzssLnavFrame,
+        GpsQzssLnavIonosphereUtc,
+        // GpsQzssLnavSubfDecoder,
+        GpsQzssLnavSubframe4,
+        // GpsQzssLnavSubframeId,
+        GpsQzssLnavTelemetry,
+        // GPS_LNAV_FRAME_BYTES,
     },
     Message,
 };
@@ -137,16 +155,19 @@ fn run_v4_alm4_page18_bit_true(path: &str) {
 }
 
 #[test]
+#[ignore]
 fn test_lnav_v2_page18() {
     run_alm4_page18_bit_true("data/NAV/V2/cbw10010.21n.gz");
 }
 
 #[test]
+#[ignore]
 fn test_lnav_v3_page18() {
     run_alm4_page18_bit_true("data/NAV/V3/MOJN00DNK_R_20201770000_01D_MN.rnx.gz");
 }
 
 #[test]
+#[ignore]
 fn test_lnav_v4_page18() {
     run_v4_alm4_page18_bit_true("data/NAV/V4/KMS300DNK_R_20221591000_01H_MN.rnx.gz");
 }

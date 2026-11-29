@@ -5,7 +5,7 @@ use rinex::{
     prelude::{Constellation, Duration, Rinex, SV},
 };
 
-use log::info;
+use log::debug;
 
 use hifitime::prelude::{TimeScale, TimeSeries};
 
@@ -105,16 +105,18 @@ pub fn isolate_gps_qzss_lnav_bitstreams(
     let t0 = rinex
         .first_epoch()
         .unwrap_or_else(|| panic!("failed to design temporal arc t0"));
+
     let tlast = rinex
         .last_epoch()
         .unwrap_or_else(|| panic!("failed to design temporal arc t_last"));
+
     let duration = tlast - t0;
 
     let arc = if synchronized_arc {
         if sv.constellation == Constellation::GPS {
-            gps_temporal_arc(t0, GPS_LNAV_FRAME_DURATION)
+            gps_temporal_arc(t0, duration, GPS_LNAV_FRAME_DURATION)
         } else {
-            qzss_temporal_arc(t0, GPS_LNAV_FRAME_DURATION)
+            qzss_temporal_arc(t0, duration, GPS_LNAV_FRAME_DURATION)
         }
     } else {
         if sv.constellation == Constellation::GPS {
@@ -124,7 +126,7 @@ pub fn isolate_gps_qzss_lnav_bitstreams(
         } else {
             let t0 = t0.to_time_scale(TimeScale::QZSST);
             let tlast = tlast.to_time_scale(TimeScale::QZSST);
-            TimeSeries::inclusive(t0, tlast, duration)
+            TimeSeries::inclusive(t0, tlast, GPS_LNAV_FRAME_DURATION)
         }
     };
 
@@ -208,7 +210,7 @@ pub fn isolate_gps_qzss_lnav_bitstreams(
             alm_5: None,
         })
     {
-        info!("encoded {:?}", message);
+        debug!("encoded {:?}", message.frame);
 
         if message.satellite.constellation == sv.constellation {
             if message.satellite.prn == sv.prn {
