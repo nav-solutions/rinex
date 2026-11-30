@@ -10,10 +10,12 @@ use std::{ops::Deref, str::FromStr};
 
 use crate::prelude::RinexType;
 
+mod duration;
 mod postponing;
 mod snapshot;
 mod v3;
 
+pub use duration::{FileNumber, FileV2Duration};
 pub use postponing::Postponing;
 pub use snapshot::SnapshotMode;
 pub use v3::*;
@@ -27,11 +29,19 @@ pub enum Error {
     #[error("unknown RINEX format")]
     UnknownFileType,
 
-    #[error("invalid file number (not a digit)")]
-    FileSequenceNumber,
-
+    /// When parsing V2 short file names,
+    /// last char of the filename (before extension),
+    /// must be '0' or 'a', 'b', ... 'z' single ASCII.
+    /// Digits (other than zero) are not allowed.
     #[error("invalid day subdivision")]
-    FileSequenceDaySubdivision,
+    FileDurationAlphabetic,
+
+    /// When parsing V2 short file names,
+    /// last char of the filename (before extension),
+    /// Only '0' or 'a', 'b', ... 'x' single ASCII.
+    /// Only 'a'..'x' tolerated in ASCII case.
+    #[error("not a valid day subdivision")]
+    FileDurationDaySubdivision,
 
     #[error("invalid sampling interval (3 ascii expected)")]
     SamplingIntervalLen,
@@ -92,6 +102,9 @@ pub struct FileProdAttributes {
     /// Production Day of Year (DOY)
     pub doy: u32,
 
+    /// File number
+    pub number: FileNumber,
+
     /// CRINEX is true when arriving from compressed observation files.
     /// When arriving from non-compressed files and dumping to crinex files
     /// (RNX2CRNX) we update this value conveniently.
@@ -135,24 +148,32 @@ impl FileProdAttributes {
     pub fn from_v2_short_filename(filename: &str) -> Result<Self, Error> {
         let filename = filename.trim().to_uppercase();
 
-        let offset = filename.find('.').unwrap_or(0);
-
-        if offset != 8 {
+        if filename.len() < 12 {
+            // total name length
             return Err(Error::NonStandardFileName);
-        };
+        }
 
-        // determine type of RINEX first
-        // because it determines how to parse the "name" field
-        let year = filename[offset + 1..offset + 3]
+        let duration = FileV2Duration::from_str(&filename[7..8])?;
+
+        if !filename[8..9].eq(".") {
+            // name length + extension length
+            return Err(Error::NonStandardFileName);
+        }
+
+        let mut year = filename[9..11]
             .parse::<u32>()
             .map_err(|_| Error::NonStandardFileName)?;
 
-        let rtype = &filename[offset + 3..offset + 4];
+        // will not work for past century
+        // the parser will patch it when arriving from a local file
+        year += 2000;
+
+        let rtype = &filename[11..12];
 
         let format = match rtype {
             "N" | "G" => RinexType::NavigationData,
             "M" => RinexType::NavigationData,
-            "O" => RinexType::ObservationData,
+            "O" | "D" => RinexType::ObservationData,
             _ => {
                 return Err(Error::UnknownFileType);
             },
@@ -160,10 +181,11 @@ impl FileProdAttributes {
 
         Ok(Self {
             format,
+            year: year,
             v3_details: None,
             crinex: filename.ends_with('D'),
-            year: year + 2_000, // year uses 2 digit in old format
             name: filename[..4].to_string(),
+            number: FileNumber::Duration(duration),
             doy: {
                 filename[4..7]
                     .parse::<u32>()
@@ -194,9 +216,7 @@ impl FileProdAttributes {
 
         // determine type of RINEX first
         // because it determines how to parse the "name" field
-        let rtype = &filename[offset + 3..offset + 4];
-
-        let format = match &filename[33..35] {
+        let format = match &filename[offset - 2..offset] {
             "MM" => RinexType::MeteoData,
             "MO" => RinexType::ObservationData,
             "MN" => RinexType::NavigationData,
@@ -205,35 +225,39 @@ impl FileProdAttributes {
             },
         };
 
+        let doy = filename[16..19]
+            .parse::<u32>()
+            .map_err(|_| Error::DayofYearDigits)?;
+
+        let hh = filename[19..21]
+            .parse::<u8>()
+            .map_err(|_| Error::DailyHoursDigits)?;
+
+        let mm = filename[21..23]
+            .parse::<u8>()
+            .map_err(|_| Error::DailyMinutesDigits)?;
+
+        let sampling_interval = if format != RinexType::NavigationData {
+            // sampling rate is expected
+            Some(FileSamplingInterval::from_str(&filename[15..17])?)
+        } else {
+            None
+        };
+
         Ok(Self {
+            doy,
             year,
             format,
+            number: FileNumber::BatchV3(batch),
             crinex: filename.contains(".CRX"),
             name: filename[..3].to_string(),
-            doy: {
-                filename[16..19]
-                    .parse::<u32>()
-                    .map_err(|_| Error::DayofYearDigits)?
-            },
             v3_details: Some(FileProdV3Details {
-                number: 0,
-                country: FileProdCountryCode::new(&filename[6..9]).unwrap(),
+                hh,
+                mm,
+                sampling_interval,
                 rate: FileProdRate::from_str(&filename[24..27])?,
+                country: FileProdCountryCode::new(&filename[6..9])?,
                 source: FileDataSource::from_str(&filename[10..11])?,
-                hh: {
-                    filename[19..21]
-                        .parse::<u8>()
-                        .map_err(|_| Error::DailyHoursDigits)?
-                },
-                mm: {
-                    filename[21..23]
-                        .parse::<u8>()
-                        .map_err(|_| Error::DailyMinutesDigits)?
-                },
-                sampling_interval: match offset {
-                    34 => Some(FileSamplingInterval::from_str(&filename[28..32])?),
-                    _ => None, // NAV FILE case
-                },
             }),
         })
     }
@@ -329,7 +353,7 @@ impl std::fmt::Display for FileProdAttributes {
                     year -= 1900;
                 }
 
-                write!(f, "{}{:03}O.{}", self.name, self.doy, year)
+                write!(f, "{}{:03}0.{}O", self.name, self.doy, year)
             },
         }
     }
@@ -337,23 +361,55 @@ impl std::fmt::Display for FileProdAttributes {
 
 #[cfg(test)]
 mod test {
-    use crate::production::{FileProdAttributes, FileProdV3Details, FileSamplingInterval};
+    use crate::{
+        prelude::RinexType,
+        production::{
+            FileDataSource, FileProdAttributes, FileProdRate, FileProdV3Details,
+            FileSamplingInterval,
+        },
+    };
 
     use hifitime::Unit;
     use std::str::FromStr;
 
+    use log::debug;
+
     #[test]
-    fn parsing_short() {
+    fn parsing_short_obs() {
         for (filename, name, year, doy, crinex) in [
             ("AJAC3550.21O", "AJAC", 2021, 355, false),
-            ("AJAC3550.21D", "AJAC", 2021, 355, true),
             ("KOSG0010.15O", "KOSG", 2015, 1, false),
             ("rovn0010.21o", "ROVN", 2021, 1, false),
             ("barq071q.19o", "BARQ", 2019, 71, false),
             ("VLNS0010.22D", "VLNS", 2022, 1, false),
         ] {
             debug!("Parsing short name: '{}'", filename);
+
             let attrs = FileProdAttributes::from_str(filename).unwrap();
+
+            assert!(!attrs.crinex);
+            assert_eq!(attrs.name, name);
+            assert_eq!(attrs.year, year);
+            assert_eq!(attrs.doy, doy);
+            assert_eq!(attrs.crinex, crinex);
+            assert!(
+                attrs.v3_details.is_none(),
+                "should not be defined for V2 files"
+            );
+
+            assert_eq!(attrs.to_string(), filename.to_uppercase());
+        }
+    }
+
+    #[test]
+    fn parsing_short_crinex() {
+        for (filename, name, year, doy, crinex) in [
+            ("AJAC3550.21D", "AJAC", 2021, 355, true),
+            ("VLNS0010.22D", "VLNS", 2022, 1, false),
+        ] {
+            debug!("Parsing short name: '{}'", filename);
+            let attrs = FileProdAttributes::from_str(filename).unwrap();
+            assert!(attrs.crinex);
             assert_eq!(attrs.name, name);
             assert_eq!(attrs.year, year);
             assert_eq!(attrs.doy, doy);
@@ -367,27 +423,46 @@ mod test {
 
     #[test]
     fn parsing_long_obs() {
-        for (filename, name, year, doy, detail) in [(
-            "ACOR00ESP_R_20213550000_01D_30S_MO.rnx",
-            "ACOR",
-            2021,
-            355,
-            DetailedProductionAttributes {
-                country: "ESP".to_string(),
-                batch: 0,
-                data_src: FileDataSource::Receiver,
-                rate: FileProdRate::Daily,
-                hh: 0,
-                mm: 0,
-                crinex: false,
-                interval: Some(SamplingInterval {
-                    value: 30,
-                    unit: Unit::Second,
-                }),
-            },
-        )] {
+        for (filename, name, year, doy, detail) in [
+            (
+                "ACOR00ESP_R_20213550000_01D_30S_MO.rnx",
+                "ACOR",
+                2021,
+                355,
+                FileProdV3Details {
+                    country: "ESP".into(),
+                    hh: 0,
+                    mm: 0,
+                    number: 0,
+                    rate: FileProdRate::Daily,
+                    source: FileDataSource::Receiver,
+                    sampling_interval: Some(FileSamplingInterval {
+                        value: 30,
+                        unit: Unit::Second,
+                    }),
+                },
+            ),
+            (
+                "ESBC50DNK_R_20201772223_01Y_30S_MO.rnx.gz",
+                "ESBC",
+                2020,
+                177,
+                FileProdV3Details {
+                    number: 0,
+                    country: "DNK".into(),
+                    source: FileDataSource::Receiver,
+                    rate: FileProdRate::Yearly,
+                    hh: 22,
+                    mm: 23,
+                    sampling_interval: Some(FileSamplingInterval {
+                        value: 30,
+                        unit: Unit::Second,
+                    }),
+                },
+            ),
+        ] {
             debug!("Parsing filename \"{}\"", filename);
-            let attrs = ProductionAttributes::from_str(filename).unwrap();
+            let attrs = FileProdAttributes::from_str(filename).unwrap();
             assert_eq!(attrs.name, name);
             assert_eq!(attrs.year, year);
             assert_eq!(attrs.doy, doy);
@@ -399,83 +474,83 @@ mod test {
     fn parsing_long_crinex() {
         for (filename, name, year, doy, detail) in [
             (
-                "KMS300DNK_R_20221591000_01H_30S_MO.crx",
+                "KMS301DNK_R_20221591000_01H_30S_MO.crx",
                 "KMS3",
                 2022,
                 159,
-                DetailedProductionAttributes {
-                    country: "DNK".to_string(),
-                    batch: 0,
-                    data_src: FileDataSource::Receiver,
-                    rate: FileProdRate::Daily,
+                FileProdV3Details {
                     hh: 10,
                     mm: 0,
-                    crinex: true,
-                    interval: Some(SamplingInterval {
+                    number: 1,
+                    country: "DNK".into(),
+                    source: FileDataSource::Receiver,
+                    rate: FileProdRate::Daily,
+                    sampling_interval: Some(FileSamplingInterval {
                         value: 30,
                         unit: Unit::Second,
                     }),
                 },
             ),
             (
-                "ACOR00ESP_R_20213550000_01D_30S_MO.crx",
+                "ACOR02ESP_R_20213550000_01D_30S_MO.crx",
                 "ACOR",
                 2021,
                 355,
-                DetailedProductionAttributes {
-                    country: "ESP".to_string(),
-                    batch: 0,
-                    data_src: DataSource::Receiver,
-                    ppu: PPU::Daily,
+                FileProdV3Details {
                     hh: 0,
                     mm: 0,
-                    crinex: true,
-                    ffu: Some(FFU {
-                        val: 30,
+                    number: 2,
+                    country: "ESP".into(),
+                    source: FileDataSource::Receiver,
+                    rate: FileProdRate::Daily,
+                    sampling_interval: Some(FileSamplingInterval {
+                        value: 30,
                         unit: Unit::Second,
                     }),
                 },
             ),
             (
-                "ESBC00DNK_R_20201770000_01D_30S_MO.crx.gz",
+                "ESBC04DNK_R_20201770000_01D_30S_MO.crx.gz",
                 "ESBC",
                 2020,
                 177,
-                DetailedProductionAttributes {
-                    country: "DNK".to_string(),
-                    batch: 0,
-                    data_src: DataSource::Receiver,
-                    ppu: PPU::Daily,
+                FileProdV3Details {
                     hh: 0,
                     mm: 0,
-                    crinex: false,
-                    ffu: Some(FFU {
-                        val: 30,
+                    number: 0,
+                    country: "DNK".into(),
+                    rate: FileProdRate::Daily,
+                    source: FileDataSource::Receiver,
+                    sampling_interval: Some(FileSamplingInterval {
+                        value: 30,
                         unit: Unit::Second,
                     }),
                 },
             ),
             (
-                "MOJN00DNK_R_20201770000_01D_30S_MO.crx.gz",
+                "MOJN40DNK_R_20201770000_01D_30S_MO.crx.gz",
                 "MOJN",
                 2020,
                 177,
-                DetailedProductionAttributes {
-                    country: "DNK".to_string(),
-                    batch: 0,
-                    data_src: DataSource::Receiver,
-                    ppu: PPU::Daily,
+                FileProdV3Details {
                     hh: 0,
                     mm: 0,
-                    ffu: Some(FFU {
-                        val: 30,
+                    number: 40,
+                    country: "DNK".into(),
+                    rate: FileProdRate::Daily,
+                    source: FileDataSource::Receiver,
+                    sampling_interval: Some(FileSamplingInterval {
+                        value: 30,
                         unit: Unit::Second,
                     }),
                 },
             ),
         ] {
             debug!("Parsing filename \"{}\"", filename);
-            let attrs = ProductionAttributes::from_str(filename).unwrap();
+
+            let attrs = FileProdAttributes::from_str(filename).unwrap();
+
+            assert!(attrs.crinex);
             assert_eq!(attrs.name, name);
             assert_eq!(attrs.year, year);
             assert_eq!(attrs.doy, doy);
@@ -484,84 +559,45 @@ mod test {
     }
 
     #[test]
-    fn parsing_long_obs() {
+    fn parsing_long_nav() {
         for (filename, name, year, doy, detail) in [
             (
                 "AMEL00NLD_R_20210010000_01D_MN.rnx",
                 "AMEL",
                 2021,
                 1,
-                DetailedProductionAttributes {
-                    country: "NLD".to_string(),
-                    batch: 0,
-                    data_src: DataSource::Receiver,
+                FileProdV3Details {
                     hh: 0,
                     mm: 0,
-                    crinex: false,
-                    ppu: PPU::Daily,
-                    ffu: None,
+                    number: 20,
+                    country: "NLD".into(),
+                    source: FileDataSource::Receiver,
+                    rate: FileProdRate::Daily,
+                    sampling_interval: None,
                 },
             ),
             (
-                "ESBC00DNK_R_20201772223_01D_30S_MO.rnx.gz",
-                "ESBC",
-                2020,
-                177,
-                DetailedProductionAttributes {
-                    country: "DNK".to_string(),
-                    batch: 0,
-                    data_src: DataSource::Receiver,
-                    ppu: PPU::Daily,
-                    hh: 22,
-                    mm: 23,
-                    ffu: Some(FFU {
-                        val: 30,
-                        unit: Unit::Second,
-                    }),
-                },
-            ),
-            (
-                "ESBC01DNK_R_20201772223_01D_30S_MO.crx.gz",
-                "ESBC",
-                2020,
-                177,
-                DetailedProductionAttributes {
-                    country: "DNK".to_string(),
-                    batch: 1,
-                    data_src: DataSource::Receiver,
-                    ppu: PPU::Daily,
-                    hh: 22,
-                    mm: 23,
-                    ffu: Some(FFU {
-                        val: 30,
-                        unit: Unit::Second,
-                    }),
-                },
-            ),
-            (
-                "ESBC04DNK_R_20201772223_01D_30S_MO.crx.gz",
-                "ESBC",
-                2020,
-                177,
-                DetailedProductionAttributes {
-                    country: "DNK".to_string(),
-                    batch: 4,
-                    data_src: DataSource::Receiver,
-                    ppu: PPU::Daily,
-                    hh: 22,
-                    mm: 23,
-                    ffu: Some(FFU {
-                        val: 30,
-                        unit: Unit::Second,
-                    }),
+                "AMEL20NLD_R_20210010000_01D_MN.rnx",
+                "AMEL",
+                2021,
+                1,
+                FileProdV3Details {
+                    hh: 0,
+                    mm: 0,
+                    number: 20,
+                    country: "NLD".into(),
+                    source: FileDataSource::Receiver,
+                    rate: FileProdRate::Daily,
+                    sampling_interval: None,
                 },
             ),
         ] {
-            debug!("Parsing filename \"{}\"", filename);
-            let attrs = ProductionAttributes::from_str(filename).unwrap();
+            debug!("parsing name '{}'", filename);
+            let attrs = FileProdAttributes::from_str(filename).unwrap();
             assert_eq!(attrs.name, name);
             assert_eq!(attrs.year, year);
             assert_eq!(attrs.doy, doy);
+            assert!(!attrs.crinex);
             assert_eq!(attrs.v3_details, Some(detail));
         }
     }
@@ -575,12 +611,12 @@ mod test {
                 2023,
                 254,
                 FileProdV3Details {
-                    country: "DEU".to_string(),
+                    country: "DEU".into(),
                     hh: 0,
                     mm: 0,
                     number: 0,
                     rate: FileProdRate::Daily,
-                    source: DataSource::Receiver,
+                    source: FileDataSource::Receiver,
                     sampling_interval: Some(FileSamplingInterval {
                         value: 5,
                         unit: Unit::Minute,
@@ -593,12 +629,12 @@ mod test {
                 2020,
                 177,
                 FileProdV3Details {
-                    country: "DEU".to_string(),
+                    country: "DEU".into(),
                     hh: 23,
                     mm: 44,
                     number: 0,
                     rate: FileProdRate::Hourly,
-                    source: DataSource::Stream,
+                    source: FileDataSource::Stream,
                     sampling_interval: Some(FileSamplingInterval {
                         value: 5,
                         unit: Unit::Minute,
@@ -607,7 +643,7 @@ mod test {
             ),
         ] {
             debug!("Parsing filename \"{}\"", filename);
-            let attrs = ProductionAttributes::from_str(filename).unwrap();
+            let attrs = FileProdAttributes::from_str(filename).unwrap();
             assert_eq!(attrs.name, name);
             assert_eq!(attrs.year, year);
             assert_eq!(attrs.doy, doy);

@@ -312,7 +312,7 @@ pub struct Rinex {
     /// [Record] is the actual file content and is heavily [RinexType] dependent
     pub record: Record,
 
-    /// [FileProdAttributes] stored information only transported
+    /// [FileProdAttributes] stores information only transported
     /// by the filname itself. This information is stored when arriving
     /// from local files, otherwise it is zeroed.
     ///
@@ -324,7 +324,7 @@ pub struct Rinex {
     /// to provide whatever paths you want to [Self::to_file].
     /// Internaly, we only use it when returning a file name that would
     /// follow the naming conventions in [Self::standard_filename].
-    pub file_attributes: FileProdAttributes,
+    file_attributes: FileProdAttributes,
 }
 
 impl Rinex {
@@ -737,6 +737,8 @@ impl Rinex {
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Rinex, ParsingError> {
         let path = path.as_ref();
 
+        let fd = File::open(path).expect("from_file: open error");
+
         // deduce all we can from file name.
         // Incorrect identification must not cause a failure here,
         // that we simply log
@@ -754,8 +756,6 @@ impl Rinex {
             },
             _ => Default::default(),
         };
-
-        let fd = File::open(path).expect("from_file: open error");
 
         let mut reader = BufReader::new(fd);
         let mut rinex = Self::parse(&mut reader)?;

@@ -19,6 +19,20 @@ impl FileProdCountryCode {
     }
 }
 
+impl std::str::FromStr for FileProdCountryCode {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Ok(Self(value.trim().to_uppercase().to_string()))
+    }
+}
+
+impl From<&str> for FileProdCountryCode {
+    fn from(value: &str) -> Self {
+        Self(value.trim().to_uppercase())
+    }
+}
+
 impl Into<String> for FileProdCountryCode {
     fn into(self) -> String {
         self.0.to_string()

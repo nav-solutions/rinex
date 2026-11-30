@@ -46,6 +46,11 @@ impl Merge for FileProdAttributes {
                 if lhs.source != rhs.source {
                     lhs.source = FileDataSource::Unknown;
                 }
+
+                /// Daily degrades Hourly
+                if rhs.duration == FileDuration::Day || lhs.duration == FileDuration::Day {
+                    lhs.duration = FileDuration::Day;
+                }
             }
         }
 
@@ -75,7 +80,7 @@ impl Merge for FileProdV3Details {
     /// Merges provided [FileProdV3Details] into mutable [Self].
     ///
     /// - country code is preserved
-    /// - lower file number (in batch) is preferred (=oldest file)
+    /// - lower file number (in number) is preferred (=oldest file)
     /// - fastest data rate is kept
     /// - fastest sampling rate is kept
     /// - unknown data source corrupts any other option
@@ -120,6 +125,10 @@ mod test {
         FileDataSource, FileProdAttributes, FileProdRate, FileProdV3Details, FileSamplingInterval,
     };
 
+    use crate::qc_traits::Merge;
+
+    use hifitime::Unit;
+
     #[test]
     fn merge() {
         for (lhs_str, rhs_str, merged_str) in [(
@@ -128,19 +137,21 @@ mod test {
             "ESBC00DNK_R_20201760000_01D_30S_MO.crx.gz",
         )] {
             let lhs = FileProdAttributes::from_str(lhs_str).unwrap_or_else(|e| {
-                panic!("failed to parse attributes from '{}': e", lhs_str, e);
+                panic!("failed to parse attributes from '{}': {}", lhs_str, e);
             });
 
             let rhs = FileProdAttributes::from_str(rhs_str).unwrap_or_else(|e| {
-                panic!("failed to parse attributes from '{}': e", rhs_str, e);
+                panic!("failed to parse attributes from '{}': {}", rhs_str, e);
             });
 
             // merge
-            let merged = lhs.merge(&rhs);
+            let merged = lhs.merge(&rhs).unwrap_or_else(|e| {
+                panic!("failed to merge {:?} into {:?}", rhs, lhs);
+            });
 
             // parse expectancy
             let expected = FileProdAttributes::from_str(merged_str).unwrap_or_else(|e| {
-                panic!("failed to parse attributes from '{}': e", merged_str, e);
+                panic!("failed to parse attributes from '{}': {}", merged_str, e);
             });
 
             // run test
@@ -150,42 +161,46 @@ mod test {
 
     #[test]
     fn merge_v3() {
-        for (lhs, rhs, merged) in [
+        for (lhs, rhs, merged) in [(
             FileProdV3Details {
-                country: "ABC".to_string(),
-                batch: 1,
-                source: FileDataSource::Receiver,
-                rate: FileProdRate::Daily,
                 hh: 0,
                 mm: 0,
+                country: "ABC".into(),
+                rate: FileProdRate::Daily,
+                source: FileDataSource::Receiver,
                 sampling_interval: None,
+                number: FileNumber::Duration(FileDuration::Day),
             },
             FileProdV3Details {
-                country: "BCD".to_string(),
-                batch: 0,
-                source: FileDataSource::Receiver,
-                rate: FileProdRate::Daily,
                 hh: 0,
                 mm: 0,
+                country: "BCD".into(),
+                source: FileDataSource::Receiver,
+                rate: FileProdRate::Daily,
                 sampling_interval: Some(FileSamplingInterval {
-                    value: 30.0,
+                    value: 30,
                     unit: Unit::Second,
                 }),
+                number: FileNumber::Duration(FileDuration::Hour(0)),
             },
             FileProdV3Details {
-                country: "ABC".to_string(),
-                batch: 0,
-                source: FileDataSource::Receiver,
-                rate: FileProdRate::Daily,
                 hh: 0,
                 mm: 0,
+                country: "ABC".into(),
+                rate: FileProdRate::Daily,
+                source: FileDataSource::Receiver,
                 sampling_interval: Some(FileSamplingInterval {
-                    value: 30.0,
+                    value: 30,
                     unit: Unit::Second,
                 }),
+                number: FileNumber::Duration(FileDuration::Day),
             },
-        ] {
-            assert_eq!(lhs.merge(&rhs), merged, "invalid merge output");
+        )] {
+            let value = lhs
+                .merge(&rhs)
+                .unwrap_or_else(|e| panic!("failed to merge {:?} into {:?}: {}", rhs, lhs, e));
+
+            assert_eq!(value, merged, "invalid merge output");
         }
     }
 }

@@ -95,7 +95,8 @@ mod test {
         ] {
             let rate = FileProdRate::from_str(c).unwrap();
             assert_eq!(rate, expected);
-            assert_eq!(rate.into::<Duration>::into(), dur, "invalid duration from {}", rate);
+            let duration: Duration = rate.into();
+            assert_eq!(duration, dur, "invalid duration from {}", rate);
         }
     }
     #[test]
@@ -109,7 +110,8 @@ mod test {
         ] {
             let rate = FileProdRate::from(duration);
             assert_eq!(rate, expected, "invalid file prod rate");
-            assert_eq!(rate.into::<Duration>::(), duration, "invalid duration");
+            let cast: Duration = rate.into();
+            assert_eq!(cast, duration, "invalid duration from {}", rate);
         }
     }
 }

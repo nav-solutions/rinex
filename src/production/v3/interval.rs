@@ -180,8 +180,8 @@ mod test {
                 desc
             );
 
-            let duration = interval.into::<Duration>();
-            assert_eq!(duration, dur, "{} returned invalid duration", interval);
+            let dur: Duration = interval.into();
+            assert_eq!(dur, duration, "{} returned invalid duration", interval);
         }
     }
 
@@ -217,7 +217,12 @@ mod test {
                 },
             ),
         ] {
-            assert_eq!(FileSamplingInterval::from(duration), expected);
+            let sampling = FileSamplingInterval::from(duration);
+
+            assert_eq!(sampling, expected);
+
+            let dur: Duration = sampling.into();
+            assert_eq!(dur, duration);
         }
     }
 }
