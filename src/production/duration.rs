@@ -24,6 +24,19 @@ pub enum FileNumber {
     BatchV3(u8),
 }
 
+impl Into<u8> for FileNumber {
+    fn into(self) -> u8 {
+        match self {
+            Self::Undefined => 0,
+            Self::BatchV3(value) => value,
+            Self::Duration(value) => match value {
+                FileV2Duration::Hour(value) => value,
+                FileV2Duration::Day => 0,
+            },
+        }
+    }
+}
+
 /// [FileV2Duration] describes the total duration covered by this RINEX file.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize))]

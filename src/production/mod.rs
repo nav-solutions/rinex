@@ -179,18 +179,18 @@ impl FileProdAttributes {
             },
         };
 
+        let doy = filename[4..7]
+            .parse::<u32>()
+            .map_err(|_| Error::NonStandardFileName)?;
+
         Ok(Self {
+            doy,
+            year,
             format,
-            year: year,
             v3_details: None,
             crinex: filename.ends_with('D'),
             name: filename[..4].to_string(),
             number: FileNumber::Duration(duration),
-            doy: {
-                filename[4..7]
-                    .parse::<u32>()
-                    .map_err(|_| Error::NonStandardFileName)?
-            },
         })
     }
 
@@ -301,6 +301,8 @@ impl std::fmt::Display for FileProdAttributes {
                     RinexType::AntennaData => "AT",
                 };
 
+                let number: u8 = self.number as u8;
+
                 // formatting case depends on the definition of a sampling rate or not.
                 // Which does not exist for NAVIGATION files.
                 match details.sampling_interval {
@@ -309,7 +311,7 @@ impl std::fmt::Display for FileProdAttributes {
                             f,
                             "{}{:02}{}_{}_{:04}{:03}{}{}_{}_{}_{}.{}",
                             self.name,
-                            details.number % 99,
+                            number % 100,
                             details.country.deref(),
                             details.source,
                             self.year,
@@ -327,7 +329,7 @@ impl std::fmt::Display for FileProdAttributes {
                             f,
                             "{}{:02}{}_{}_{:04}{:03}{}{}_{}_{}.{}",
                             self.name,
-                            details.number % 99,
+                            number % 100,
                             details.country.deref(),
                             details.source,
                             self.year,
@@ -364,8 +366,8 @@ mod test {
     use crate::{
         prelude::RinexType,
         production::{
-            FileDataSource, FileProdAttributes, FileProdRate, FileProdV3Details,
-            FileSamplingInterval,
+            BatchV3, FileDataSource, FileNumber, FileProdAttributes, FileProdRate,
+            FileProdV3Details, FileSamplingInterval,
         },
     };
 
@@ -430,10 +432,9 @@ mod test {
                 2021,
                 355,
                 FileProdV3Details {
-                    country: "ESP".into(),
                     hh: 0,
                     mm: 0,
-                    number: 0,
+                    country: "ESP".into(),
                     rate: FileProdRate::Daily,
                     source: FileDataSource::Receiver,
                     sampling_interval: Some(FileSamplingInterval {
@@ -448,12 +449,11 @@ mod test {
                 2020,
                 177,
                 FileProdV3Details {
-                    number: 0,
-                    country: "DNK".into(),
-                    source: FileDataSource::Receiver,
-                    rate: FileProdRate::Yearly,
                     hh: 22,
                     mm: 23,
+                    country: "DNK".into(),
+                    rate: FileProdRate::Yearly,
+                    source: FileDataSource::Receiver,
                     sampling_interval: Some(FileSamplingInterval {
                         value: 30,
                         unit: Unit::Second,
@@ -481,7 +481,6 @@ mod test {
                 FileProdV3Details {
                     hh: 10,
                     mm: 0,
-                    number: 1,
                     country: "DNK".into(),
                     source: FileDataSource::Receiver,
                     rate: FileProdRate::Daily,
@@ -499,7 +498,6 @@ mod test {
                 FileProdV3Details {
                     hh: 0,
                     mm: 0,
-                    number: 2,
                     country: "ESP".into(),
                     source: FileDataSource::Receiver,
                     rate: FileProdRate::Daily,
@@ -517,7 +515,6 @@ mod test {
                 FileProdV3Details {
                     hh: 0,
                     mm: 0,
-                    number: 0,
                     country: "DNK".into(),
                     rate: FileProdRate::Daily,
                     source: FileDataSource::Receiver,
@@ -535,7 +532,6 @@ mod test {
                 FileProdV3Details {
                     hh: 0,
                     mm: 0,
-                    number: 40,
                     country: "DNK".into(),
                     rate: FileProdRate::Daily,
                     source: FileDataSource::Receiver,
@@ -569,7 +565,6 @@ mod test {
                 FileProdV3Details {
                     hh: 0,
                     mm: 0,
-                    number: 20,
                     country: "NLD".into(),
                     source: FileDataSource::Receiver,
                     rate: FileProdRate::Daily,
@@ -584,7 +579,6 @@ mod test {
                 FileProdV3Details {
                     hh: 0,
                     mm: 0,
-                    number: 20,
                     country: "NLD".into(),
                     source: FileDataSource::Receiver,
                     rate: FileProdRate::Daily,
@@ -614,7 +608,6 @@ mod test {
                     country: "DEU".into(),
                     hh: 0,
                     mm: 0,
-                    number: 0,
                     rate: FileProdRate::Daily,
                     source: FileDataSource::Receiver,
                     sampling_interval: Some(FileSamplingInterval {
@@ -632,7 +625,6 @@ mod test {
                     country: "DEU".into(),
                     hh: 23,
                     mm: 44,
-                    number: 0,
                     rate: FileProdRate::Hourly,
                     source: FileDataSource::Stream,
                     sampling_interval: Some(FileSamplingInterval {

@@ -3,7 +3,9 @@ use crate::{
         qc::{Merge, MergeError},
         Duration,
     },
-    production::{FileDataSource, FileProdAttributes, FileProdV3Details},
+    production::{
+        FileDataSource, FileNumber, FileProdAttributes, FileProdV3Details, FileV2Duration,
+    },
 };
 
 use super::merge_mut_option;
@@ -70,6 +72,21 @@ impl Merge for FileProdAttributes {
     }
 }
 
+impl qc_traits::Merge for FileNumber {
+    fn merge(&self, rhs: &Self) -> Result<Self, MergeError> {
+        let mut s = self.clone();
+        s.merge_mut(rhs)?;
+        Ok(())
+    }
+
+    fn merge_mut(&mut self, rhs: &Self) -> Result<(), MergeError> {
+        if self == Self::Undefined || rhs == Self::Undefined {
+            self = Self::Undefined;
+        } else {
+        }
+    }
+}
+
 impl Merge for FileProdV3Details {
     fn merge(&self, rhs: &Self) -> Result<Self, MergeError> {
         let mut lhs = self.clone();
@@ -86,12 +103,12 @@ impl Merge for FileProdV3Details {
     /// - unknown data source corrupts any other option
     /// - receiver (hardware) data source superceeds any other
     fn merge_mut(&mut self, rhs: &Self) -> Result<(), MergeError> {
-        // hardware source superceeds any other
+        // hardware source superceeds any other value
         if self.source == FileDataSource::Receiver || self.source == FileDataSource::Receiver {
             self.source = FileDataSource::Receiver;
         }
 
-        // Unknown source corrupts any other
+        // Unknown source corrupts any other value
         if self.source == FileDataSource::Unknown || rhs.source == FileDataSource::Unknown {
             self.source = FileDataSource::Unknown;
         }
