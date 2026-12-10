@@ -3,43 +3,41 @@ name: Release
 on:
   push:
     tags:
-      - '*'
+      - "*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   publish:
-    name: Publish
+    name: Publish (crates.io)
     runs-on: ubuntu-latest
+    # A failed publication does not block the GitHub release (behavior kept)
     continue-on-error: true
-    if: github.ref_type == 'tag'
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - name: Install stable
-        uses: actions-rs/toolchain@v1
-        with:
-          toolchain: stable
+      - name: Install Rust
+        run: rustup toolchain install
 
       - name: Publish
         env:
-          TOKEN: ${{ secrets.CRATES_IO_TOKEN }}
-        run: |
-          cargo login $TOKEN
-          cargo publish --allow-dirty
-  
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_TOKEN }}
+        run: cargo publish --allow-dirty
+
   release:
+    name: GitHub release (draft)
     runs-on: ubuntu-latest
-    needs: ['publish']
+    needs: publish
+    permissions:
+      contents: write
     steps:
-    - name: Create Release
-      id: create_release
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      uses: actions/create-release@v1
-      with:
-        draft: true
-        tag_name: ${{ github.ref_name }}
-        release_name: ${{ github.ref_name }}
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" \
+            --repo "${{ github.repository }}" \
+            --title "${{ github.ref_name }}" \
+            --draft \
+            --verify-tag

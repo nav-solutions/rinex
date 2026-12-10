@@ -1,0 +1,7 @@
+# Single source of truth for the toolchain, locally and in CI:
+# `cargo fmt` gives the same result everywhere.
+# Keep in sync with `package.metadata.msrv` in Cargo.toml.
+[toolchain]
+channel = "1.89.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

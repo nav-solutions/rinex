@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "*"
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 0 * * *" # every day at midnight (replaces daily.yml)
+
+permissions:
+  contents: read
+
+# A new push to a PR cancels the run still in progress
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RUST_BACKTRACE: 1
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Toolchain and rustfmt version come from rust-toolchain.toml
+      - name: Install Rust
+        run: rustup toolchain install && rustfmt --version
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: default,      args: "--release" }
+          - { name: all features, args: "--all-features" }
+          - { name: serde,        args: "--features serde" }
+          - { name: obs,          args: "--features obs" }
+          - { name: nav,          args: "--features nav" }
+          - { name: meteo,        args: "--features meteo" }
+          - { name: clock,        args: "--features clock" }
+          - { name: antex,        args: "--features antex" }
+          - { name: qc,           args: "--features qc" }
+          - { name: processing,   args: "--features processing" }
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+
+      - name: Build
+        run: cargo build ${{ matrix.args }}
+
+  test:
+    name: Test (all features)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --all-features
+
+  documentation:
+    name: Documentation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install nightly
+        run: rustup toolchain install nightly --profile minimal
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Documentation
+        run: ./tools/builddoc.sh

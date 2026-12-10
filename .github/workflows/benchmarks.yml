@@ -9,39 +9,45 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RUST_BACKTRACE: 1
+  CARGO_TERM_COLOR: always
+
 jobs:
   benchmarking:
-    name: Benchmarking (API)
+    name: Benchmarking (${{ matrix.bench }})
     runs-on: ubuntu-latest
-    env:
-      CARGO: cargo
-      RUST_BACKTRACE: 1
     strategy:
       fail-fast: false
       matrix:
         include:
-        - bench: hatanaka
-          sample_size: 100
-        - bench: parsing
-          sample_size: 1000
-        - bench: formatting
-          sample_size: 1000
-
+          - { bench: hatanaka,   sample_size: 100 }
+          - { bench: parsing,    sample_size: 1000 }
+          - { bench: formatting, sample_size: 1000 }
     steps:
-      - name: Checkout sources
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
-          fetch-depth: 0
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@master
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
         with:
-          toolchain: 1.89.0
-          override: true
+          key: bench-${{ matrix.bench }}
 
       - name: Bench
-        run: cargo bench --bench ${{ matrix.bench }} -- --sample-size ${{ matrix.sample_size }}  > ${{ matrix.bench }}.txt
+        run: |
+          set -o pipefail
+          cargo bench --bench ${{ matrix.bench }} -- --sample-size ${{ matrix.sample_size }} \
+            | tee ${{ matrix.bench }}.txt
 
-      - name: Upload Results
-        run: python tools/parse_crit_benchmark.py < ${{ matrix.bench }}.txt >> $GITHUB_STEP_SUMMARY
+      - name: Summary
+        run: python3 tools/parse_crit_benchmark.py < ${{ matrix.bench }}.txt >> "$GITHUB_STEP_SUMMARY"
