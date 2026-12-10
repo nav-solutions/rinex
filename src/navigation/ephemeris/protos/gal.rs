@@ -1,12 +1,15 @@
-use hifitime::prelude::Unit;
+// use hifitime::prelude::Unit;
+
 use thiserror::Error;
 
 use crate::{
-    navigation::ephemeris::{
-        protos::{rad_to_semicircles, semicircles_to_rad},
-        Ephemeris, GpsQzssl1l2l5Health, OrbitItem,
+    navigation::ephemeris::{rad_to_semicircles, semicircles_to_rad, Ephemeris, OrbitItem},
+    prelude::{
+        // Constellation,
+        Epoch,
+        //TimeScale,
+        SV,
     },
-    prelude::{Constellation, Epoch, TimeScale, SV},
 };
 
 use std::collections::HashMap;
@@ -53,8 +56,6 @@ impl Ephemeris {
             words.eph_5,
         );
 
-        let mut orbits = HashMap::<String, OrbitItem>::new();
-
         let ecc = word_1.e;
         let toe = word_1.toe;
         let sqrt_a = word_1.sqrt_a;
@@ -63,7 +64,6 @@ impl Ephemeris {
         let omega_rad = semicircles_to_rad(word_2.omega);
         let omega0_rad = semicircles_to_rad(word_2.omega0);
         let i0_rad = semicircles_to_rad(word_2.i0);
-        let omega_rad = semicircles_to_rad(word_2.omega);
         let idot_rad_s = semicircles_to_rad(word_2.idot);
 
         let iodnav = word_2.iodnav;
@@ -71,17 +71,17 @@ impl Ephemeris {
         let dn = semicircles_to_rad(word_3.dn);
         let sisa = word_3.sisa.0;
 
-        let toc = word_4.toc;
+        // let toc = word_4.toc;
 
         let health = 0.0; // TODO?
         let source = 0.0; // TODO ?
 
         let bgd_e1_e5a = word_5.bgd_e1_e5a;
         let bgd_e1_e5b = word_5.bgd_e1_e5b;
-        let e1b_health = word_5.e1b_health;
-        let e5b_health = word_5.e5b_health;
+        // let e1b_health = word_5.e1b_health;
+        // let e5b_health = word_5.e5b_health;
         let wn = word_5.wn;
-        let tow = word_5.tow;
+        // let tow = word_5.tow;
 
         orbits.insert("iodnav".to_string(), OrbitItem::F64(iodnav as f64));
         orbits.insert("crs".to_string(), OrbitItem::F64(word_3.crs));
@@ -118,7 +118,7 @@ impl Ephemeris {
         })
     }
 
-    pub fn to_galileo_inva_words(&self, toc: Epoch, satellite: SV) -> GalileoInavWords {
+    pub fn to_galileo_inav_words(&self, toc: Epoch, satellite: SV) -> GalileoInavWords {
         let sisa = self.get_orbit_f64("sisa").unwrap_or_default();
         let week = self.get_orbit_f64("week").unwrap_or_default();
         let health = self.get_orbit_f64("health").unwrap_or_default();
