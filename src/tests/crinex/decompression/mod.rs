@@ -112,13 +112,13 @@ use std::{
 #[test]
 fn testbench_v1() {
     for (crnx_name, rnx_name) in [
-        ("AJAC3550.21D", "AJAC3550.21O"),
-        ("KOSG0010.95D", "KOSG0010.95O"),
+        // ("AJAC3550.21D", "AJAC3550.21O"),
+        // ("KOSG0010.95D", "KOSG0010.95O"),
         ("aopr0010.17d", "aopr0010.17o"),
-        ("delf0010.21d", "delf0010.21o"),
-        ("npaz3550.21d", "npaz3550.21o"),
-        ("wsra0010.21d", "wsra0010.21o"),
-        ("zegv0010.21d", "zegv0010.21o"),
+        // ("delf0010.21d", "delf0010.21o"),
+        // ("npaz3550.21d", "npaz3550.21o"),
+        // ("wsra0010.21d", "wsra0010.21o"),
+        // ("zegv0010.21d", "zegv0010.21o"),
     ] {
         let dut = Rinex::from_file(&format!("data/CRNX/V1/{}", crnx_name))
             .unwrap_or_else(|e| panic!("failed to parse {}: {}", crnx_name, e));

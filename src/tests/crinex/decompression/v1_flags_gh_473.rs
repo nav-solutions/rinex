@@ -27,11 +27,6 @@ fn v1_flag_reset_gh_473() {
             );
             assert_eq!(sig.sv.prn, 17, "invalid PRN");
 
-            println!(
-                "{} {} L1 = {:.3} LLI = {:?}",
-                k.epoch, sig.sv, sig.value, sig.lli
-            );
-
             if k.epoch == lli_epochs[0] || k.epoch == lli_epochs[1] {
                 let lli = sig.lli.unwrap_or_else(|| {
                     panic!("Missing LLI flags (should exist)");

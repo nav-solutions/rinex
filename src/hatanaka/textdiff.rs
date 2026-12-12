@@ -73,8 +73,8 @@ impl TextDiff {
     }
 
     /// Force write given byte [char] at desired position in the internal buffer
-    /// (regardless of opential char "meaning", because chars do have a meaning
-    /// in CRINEX decompression).
+    /// (regardless of potential char "meaning" (some chars do have a meaning
+    /// in CRINEX).
     ///
     /// Position must exist for this to work correctly, the function
     /// catches a possible overflow and will not panic.
