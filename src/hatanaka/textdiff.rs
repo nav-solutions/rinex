@@ -10,7 +10,12 @@
 /// algorithm, because they only work one way.
 #[derive(Debug)]
 pub struct TextDiff {
+    /// ASCII buffer: holding bytes arriving from the input side.
+    /// In CRX2RNX this is not readable, in RNX2CRX is is readable.
     buffer: String,
+
+    /// Compressed ASCII buffer: this is only used in the RNX2CRX
+    /// workflow, not CRX2RNX ops.
     compressed: String,
 }
 
@@ -64,6 +69,24 @@ impl TextDiff {
                 }
             }
             &self.buffer
+        }
+    }
+
+    /// Force write given byte [char] at desired position in the internal buffer
+    /// (regardless of opential char "meaning", because chars do have a meaning
+    /// in CRINEX decompression).
+    ///
+    /// Position must exist for this to work correctly, the function
+    /// catches a possible overflow and will not panic.
+    ///
+    /// This is only used in CRINEX-1 flag reset, which is tied to the related
+    /// observable reset. Because of that, this only addresses the internal buffer
+    /// used by this operation.
+    pub(crate) fn force_char_at(&mut self, byte: char, pos: usize) {
+        unsafe {
+            if let Some(b) = self.buffer.as_mut_vec().get_mut(pos) {
+                *b = byte as u8;
+            }
         }
     }
 

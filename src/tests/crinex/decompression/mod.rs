@@ -15,6 +15,9 @@ mod event_epoch;
 // receiver clock offsets, V1 and V3
 mod clock_offsets;
 
+/// v1 flag reset
+mod v1_flags_gh_473;
+
 use std::{
     collections::HashMap,
     str::{from_utf8, FromStr},
