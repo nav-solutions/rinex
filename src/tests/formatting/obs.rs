@@ -48,6 +48,31 @@ fn obs_v1_single_line_formatting() {
 }
 
 #[test]
+fn obs_v1_line_boundaries() {
+    for count in [8_usize, 9, 10, 17, 18, 26, 27] {
+        let mut hd = HeaderFields::default();
+        let codes = vec![Observable::PhaseRange("L1".to_string()); count];
+        hd.codes.insert(Constellation::GPS, codes);
+
+        let mut buf = BufWriter::new(Utf8Buffer::new(1024));
+        hd.format(&mut buf, 2).unwrap();
+        let content = buf.into_inner().unwrap().to_ascii_utf8();
+
+        assert!(content.ends_with('\n'), "{count} observables");
+        assert_eq!(content.lines().count(), count.div_ceil(9));
+        for (i, line) in content.lines().enumerate() {
+            let prefix = if i == 0 {
+                format!("{count:6}")
+            } else {
+                "      ".to_string()
+            };
+            let fields = "    L1".repeat((count - i * 9).min(9));
+            assert_eq!(line, format!("{prefix}{fields:54}# / TYPES OF OBSERV"));
+        }
+    }
+}
+
+#[test]
 fn obs_v1_lengthy_formatting() {
     let mut buf = BufWriter::new(Utf8Buffer::new(1024));
 
