@@ -354,18 +354,40 @@ fn synthetic_non_ascii_header_and_body_comments_are_fatal() {
 }
 
 #[test]
-fn synthetic_invalid_utf8_header_and_body_are_input_errors() {
+fn synthetic_invalid_utf8_header_reports_first_non_ascii_byte() {
     let mut header = synthetic_obs("4.02", "").into_bytes();
     header[0] = 0xff;
+    let error = Rinex::parse(&mut BufReader::new(header.as_slice())).unwrap_err();
+    assert_non_ascii(&error, 1, 1);
+
+    // A valid UTF-8 sequence before a malformed one is already non-ASCII.
+    let mixed = b"ab\xc3\xa9\xff";
+    let error = Rinex::parse(&mut BufReader::new(mixed.as_slice())).unwrap_err();
+    assert_non_ascii(&error, 1, 3);
+
+    let observer = format!(
+        "{:<60}OBSERVER / AGENCY",
+        "Automatic           Nantes M?tropole"
+    );
+    for newline in ["\n", "\r\n"] {
+        let mut header = format!("{newline}{newline}{observer}{newline}").into_bytes();
+        let offset = header.iter().position(|&b| b == b'?').unwrap();
+        header[offset] = 0xa9;
+        let error =
+            Rinex::parse_with_diagnostics(&mut BufReader::new(header.as_slice())).unwrap_err();
+        assert_non_ascii(&error, 3, 29);
+    }
+}
+
+#[test]
+fn synthetic_invalid_utf8_body_is_an_input_error() {
     let mut body = synthetic_obs("4.02", "").into_bytes();
     body.extend_from_slice(b"\xff\n");
-    for bytes in [header, body] {
-        match Rinex::parse_with_diagnostics(&mut BufReader::new(bytes.as_slice())) {
-            Err(ParsingError::InputIo(error)) => {
-                assert_eq!(error.kind(), std::io::ErrorKind::InvalidData)
-            },
-            other => panic!("expected invalid UTF-8 input error, got {other:?}"),
-        }
+    match Rinex::parse_with_diagnostics(&mut BufReader::new(body.as_slice())) {
+        Err(ParsingError::InputIo(error)) => {
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidData)
+        },
+        other => panic!("expected invalid UTF-8 input error, got {other:?}"),
     }
 }
 
