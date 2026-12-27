@@ -65,9 +65,14 @@ impl Header {
         let mut clock = ClockHeader::default();
         let mut antex = AntexHeader::default();
 
-        for (index, line) in reader.lines().enumerate() {
-            let line = line?;
+        for (index, bytes) in reader.split(b'\n').enumerate() {
+            let bytes = bytes?;
+            // lines() rejects malformed UTF-8 before we can locate it. A
+            // replacement character is itself non-ASCII, so validation fails
+            // at the original byte column before any field can use it.
+            let line = String::from_utf8_lossy(&bytes);
             validate_ascii(&line, index + 1)?;
+            let line = line.strip_suffix('\r').unwrap_or(&line);
 
             if line.len() < 60 {
                 continue; // --> invalid header content
