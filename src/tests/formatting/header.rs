@@ -1,11 +1,11 @@
 use crate::{
     hardware::{Antenna, Receiver},
-    prelude::{Constellation, Header, Version},
+    prelude::{Constellation, Header, Version, SV},
     tests::formatting::{generic_formatted_lines_test, Utf8Buffer},
 };
 
 use std::collections::HashMap;
-use std::io::BufWriter;
+use std::io::{BufReader, BufWriter};
 
 #[test]
 fn obs_header_formatting() {
@@ -315,4 +315,61 @@ fn header_license_doi_formatting() {
     assert!(lines
         .contains(&"CC BY 4.0                                                   LICENSE OF USE"));
     assert!(lines.contains(&"https://doi.org/10.57677/BRD400DLR                          DOI"));
+}
+
+/// Header lines of an Observation RINEX with `num` GLONASS frequency channels
+fn glonass_channels_header(num: u8) -> (Header, String) {
+    let mut header = Header::basic_obs()
+        .with_version(Version::new(3, 5))
+        .with_constellation(Constellation::Mixed);
+
+    for prn in 1..=num {
+        let sv = SV::new(Constellation::Glonass, prn);
+        header.glo_channels.insert(sv, (prn % 14) as i8 - 7);
+    }
+
+    let mut buf = BufWriter::new(Utf8Buffer::new(1024));
+    header.format(&mut buf).unwrap();
+
+    (header, buf.into_inner().unwrap().to_ascii_utf8())
+}
+
+#[test]
+fn glonass_channels_formatting() {
+    let (_, content) = glonass_channels_header(10);
+
+    let lines = content
+        .lines()
+        .filter(|line| line.contains("GLONASS"))
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        lines,
+        [
+            " 10 R01 -6 R02 -5 R03 -4 R04 -3 R05 -2 R06 -1 R07  0 R08  1 GLONASS SLOT / FRQ #",
+            "    R09  2 R10  3                                           GLONASS SLOT / FRQ #",
+        ]
+    );
+}
+
+/// Whatever the number of satellites, labels start at column 61 and the
+/// channels are read back.
+#[test]
+fn glonass_channels_round_trip() {
+    for num in 0..=27 {
+        let (header, content) = glonass_channels_header(num);
+
+        for line in content.lines() {
+            let label = line.get(60..).unwrap_or_default();
+            assert!(
+                !label.is_empty() && !label.starts_with(' '),
+                "{} channels: bad line \"{}\"",
+                num,
+                line
+            );
+        }
+
+        let parsed = Header::parse(&mut BufReader::new(content.as_bytes())).unwrap();
+        assert_eq!(parsed.glo_channels, header.glo_channels, "{} channels", num);
+    }
 }

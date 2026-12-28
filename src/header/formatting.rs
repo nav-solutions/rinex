@@ -7,13 +7,13 @@ use crate::{
     types::Type,
 };
 
+use itertools::Itertools;
+
 use std::io::{BufWriter, Write};
 
 impl Header {
     /// Formats [Header] into [Write]able interface, using efficient buffering.
     pub fn format<W: Write>(&self, w: &mut BufWriter<W>) -> Result<(), FormattingError> {
-        const NUM_GLO_CHANNELS_PER_LINE: usize = 8;
-
         let major = self.version.major;
 
         if let Some(obs) = &self.obs {
@@ -73,35 +73,7 @@ impl Header {
             leap.format(w)?;
         }
 
-        let num_channels = self.glo_channels.len();
-
-        if num_channels > 0 {
-            write!(w, "{:3} ", num_channels,)?;
-        }
-
-        let mut modulo = 0;
-        for (nth, (sv, channel)) in self.glo_channels.iter().enumerate() {
-            write!(w, "{:x} {:2} ", sv, channel,)?;
-
-            if nth == NUM_GLO_CHANNELS_PER_LINE - 1 {
-                write!(w, "GLONASS SLOT / FRQ #\n    ")?;
-            } else {
-                if (nth % NUM_GLO_CHANNELS_PER_LINE) == NUM_GLO_CHANNELS_PER_LINE - 1 {
-                    write!(w, "GLONASS SLOT / FRQ #\n    ")?;
-                }
-            }
-
-            modulo = nth % NUM_GLO_CHANNELS_PER_LINE;
-        }
-
-        if modulo > 0 && modulo != NUM_GLO_CHANNELS_PER_LINE - 1 {
-            writeln!(
-                w,
-                "{:>width$}",
-                "GLONASS SLOT / FRQ #",
-                width = 79 - 9 - (modulo + 1) * 6
-            )?;
-        }
+        self.format_glonass_channels(w)?;
 
         // KB model
         for (index, (constellation, model)) in self.ionod_corrections.iter().enumerate() {
@@ -312,6 +284,33 @@ impl Header {
                 fmt_rinex(&format!("{:6}", interval.to_seconds()), "INTERVAL")
             )?;
         }
+        Ok(())
+    }
+
+    /// Formats "GLONASS SLOT / FRQ #": number of satellites (first line only),
+    /// then up to 8 satellites per line, sorted by slot number.
+    fn format_glonass_channels<W: Write>(
+        &self,
+        w: &mut BufWriter<W>,
+    ) -> Result<(), FormattingError> {
+        const NUM_CHANNELS_PER_LINE: usize = 8;
+
+        let channels = self.glo_channels.iter().sorted().collect::<Vec<_>>();
+
+        for (nth, chunk) in channels.chunks(NUM_CHANNELS_PER_LINE).enumerate() {
+            let mut content = if nth == 0 {
+                format!("{:3} ", channels.len())
+            } else {
+                "    ".to_string()
+            };
+
+            for (sv, channel) in chunk {
+                content.push_str(&format!("{:x} {:2} ", sv, channel));
+            }
+
+            writeln!(w, "{}", fmt_rinex(&content, "GLONASS SLOT / FRQ #"))?;
+        }
+
         Ok(())
     }
 
