@@ -60,40 +60,40 @@ clock = []
 # ANTEX for accurate antenna characteristics: dedicated Iterators & methods.
 antex = []
 
-# RINEX2BIN serializer
+# BINEX serdes
 binex = [
     "dep:binex"
 ]
 
-# RINEX2RTCM serializer
+# RTCM serdes
 rtcm = [
     "dep:rtcm-rs",
 ]
 
-# RINEX to GNSS binary protos serializer
+# GNSS binary protos serdes
 protos = [
     "dep:gnss-protos",
 ]
 
-# RINEX to UBX serializer and other UBX helpers
+# U-Blox (UBX) serdes
 ublox = [
     "dep:ublox",
     "dep:gnss-protos",
 ]
 
-# Unlock Quality Check and TEQC like methods & traits.
+# Quality control & TEQc like features, analysis, methods..
 qc = [
     "dep:maud",
     "dep:gnss-qc-traits", 
 ] 
 
-# Unlocks the Filter designer, pre and post processing algorithms.
+# Pre and post processing algorithms
 processing = [
     "qc",
     "gnss-qc-traits/processing",
 ]
 
-# Unlock all features, at once
+# Unlocks all features at once
 full = [
     "antex",
     "clock",
@@ -128,8 +128,9 @@ version = "0.5"
 optional = true
 
 [dependencies.gnss-protos]
-git = "https://github.com/nav-solutions/gnss-protos"
-rev = "0bdac35138a009964f7f62d9cfb6cd7bcb45058b"
+# git = "https://github.com/nav-solutions/gnss-protos"
+# rev = "0bdac35138a009964f7f62d9cfb6cd7bcb45058b"
+version = "0.3.0-alpha"
 optional = true
 features = ["gps", "galileo"]
 
