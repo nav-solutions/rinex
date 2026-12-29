@@ -159,16 +159,35 @@ pub struct DecompressorExpert<const M: usize> {
     /// Vehicles of the epoch being decompressed
     epoch_svs: Vec<SV>,
 
-    /// [TextDiff] decompression kernel for observation flags
+    /// [TextDiff] decompression kernel for observation flags.
+    /// For memory efficiency, a single [`TextDiff`] is assigned per satellite (=1 file epoch).
+    /// This works because flags compression/decompression uses the ASCII differential ops,
+    /// not the numerical ops (as opposed to signal observations), and also because
+    /// all flags are defined for each satellite at each epoch. "blanks" only mean
+    /// "steady state" in CRINEX. In summary, as opposed to numerical diff,
+    /// we can afford to store a single [TextDiff] per satellite.
+    ///
+    /// The only tricky case, is the case of flags reset in CRINEX-1,
+    /// because this condition is tied to the related observable  reset.
+    /// In that case, we use the position of the given observable, to latch
+    /// a textdiff reset at the correct position ([TextDiff] is a only a short ASCII data word).
     flags_diff: HashMap<SV, TextDiff>,
 
     /// Numerical decompression kernel for clock data specifically.
     clock_diff: NumDiff<M>,
 
-    /// Numerical decompression kernels, per SV and physics.
+    /// Numerical decompression kernels, per SV and signal.
+    /// For performance reasons, we store a counter (1 byte, identification number) instead
+    /// of the actual signal name.
+    /// This works because CRINEX/RINEX files announce the position of the signals
+    /// in the header, and this order is stricly followed for the entire file.
+    /// When parsing and processing, we count the position in the current
+    /// line and we know, by grabbing the attached descriptor, which signal that correspond to.
+    /// The signal physics does not matter for the CRINEX serdes, all we need here, is to identify
+    /// each observation individually.
     obs_diff: HashMap<(SV, usize), NumDiff<M>>,
 
-    /// [Observable]s specs for each [Constellation]
+    /// [Observable]s descriptor for each [Constellation]
     gnss_observables: HashMap<Constellation, Vec<Observable>>,
 }
 
@@ -820,24 +839,42 @@ impl<const M: usize> DecompressorExpert<M> {
     /// Decompresses one observation field of the current SV.
     /// Returns the recovered value (in 10^-3 units), or None when the
     /// observation is missing or the field is not interpretable.
-    fn decompress_field(&mut self, ptr: usize, field: &str) -> Result<Option<i64>, Error> {
-        if field.is_empty() {
+    ///
+    /// ## Input:
+    /// - ptr: observation counter in current line
+    ///
+    /// - data: ASCII UTF8 chunk grabbed by parser
+    ///
+    /// ## Returns
+    ///
+    /// - decompressed fixed integer (unscaled) number as i64.
+    /// For that, kernel must exist. This value will return the initial reset value
+    /// if this a new satellite observation.
+    fn decompress_field(&mut self, ptr: usize, data: &str) -> Result<Option<i64>, Error> {
+        if data.is_empty() {
             return Ok(None);
         }
 
-        let bytes = field.as_bytes();
+        let bytes = data.as_bytes();
 
         if bytes.len() > 2 && bytes[1] == b'&' {
-            // kernel reset
-            let level = match field[..1].parse::<usize>() {
+            // Case of the SV signal kernel reset
+
+            // 1. parse next compression order
+            let level = match data[..1].parse::<usize>() {
                 Ok(level) => level,
                 Err(_) => return Ok(None),
             };
-            let value = match field[2..].parse::<i64>() {
+
+            // 2. parse reset value
+            let value = match data[2..].parse::<i64>() {
                 Ok(value) => value,
                 Err(_) => return Ok(None),
             };
 
+            // 3. applies reset:
+            //  to either a previously running kernel
+            //  or conveniently creates a new one (sat rising, new signal reception..)
             if let Some(kernel) = self.obs_diff.get_mut(&(self.sv, ptr)) {
                 kernel.force_init(value, level);
             } else {
@@ -845,15 +882,48 @@ impl<const M: usize> DecompressorExpert<M> {
                 self.obs_diff.insert((self.sv, ptr), kernel);
             }
 
+            // 3* in case of CRINEX1
+            // the initialization of the flags compressor is tied to the initiliaztion
+            // of the observable compressor. In CRINEX3 they are independent.
+            //
+            // Y. Hatanaka 2008, a compression format and tools for GNSS observation data,
+            // Bulletin of the Geographical Survey Institute 55, 21-30:
+            //
+            // "In the case of Compact CRINEX version 1.0, these data (LLI and signal strength
+            // flagss) are set for each data type separately and the initialization of the
+            // differential operation is triggered by that of the coressponding observation record
+            // (category C series) of the correesponding satellite"
+            if !self.v3 {
+                // The current implementation does not store individual [TextDiff] but a single
+                // [TextDiff] for each satellite. We know which observable we are dealing with
+                // here, we "simply" reset the related textdiff kernel accordingly.
+                //
+                // Satellite must exist, but that is always true at this point, in case of valid CRINEX files.
+                if let Some(kernel) = self.flags_diff.get_mut(&self.sv) {
+                    // blank the correct ASCII caracter (1 byte) in the textdiff buffer,
+                    // marking an ASCII reset.
+                    //
+                    // Position: uses pointer directly, flags follow the observable order strictly
+                    // in case of valid CRINEX files.
+                    kernel.force_char_at(' ', ptr + 1); // BLANK is the FLAG reset value
+                }
+            }
+
+            // special case: abort here, returning initial value
             return Ok(Some(value));
         }
 
-        let value = match field.parse::<i64>() {
+        // parse new compressed value
+        let value = match data.parse::<i64>() {
             Ok(value) => value,
             Err(_) => return Ok(None),
         };
 
-        // compressed value: meaningless without a kernel
+        // decompress latest value.
+        // kernel must exist otherwise it is impossible and invalid to proceed.
+        // Kernels are allocated & created upon "reset" markers handled just above.
+        // Which is the normal flow of new satellite rising:
+        // they must appear with "&" marking the very first data point.
         match self.obs_diff.get_mut(&(self.sv, ptr)) {
             Some(kernel) => Ok(Some(kernel.decompress(value)?)),
             None => Ok(None),
@@ -863,7 +933,7 @@ impl<const M: usize> DecompressorExpert<M> {
     /// Helper to retrieve observable for given system
     fn get_observables(&self, constellation: &Constellation) -> Option<&Vec<Observable>> {
         // in case of (multi-gnss) "mixed" files,
-        // we only stored one description using "mixed"
+        // we only store one description using "mixed"
         if let Some(mixed) = self.gnss_observables.get(&Constellation::Mixed) {
             Some(mixed)
         } else {
