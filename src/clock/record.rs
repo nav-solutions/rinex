@@ -401,6 +401,16 @@ mod test {
         assert!(!is_new_epoch(c));
     }
     #[test]
+    fn parse_clk_epoch_with_microseconds() {
+        let line = "AS R20  2019 01 08 00 03 30.012345  1   -0.364887538519E-03";
+        let (epoch, _, _) = parse_epoch(Version::from_major(2), line, TimeScale::GPST).unwrap();
+        assert_eq!(
+            epoch,
+            Epoch::from_str("2019-01-08T00:03:30.012345 GPST").unwrap()
+        );
+    }
+
+    #[test]
     fn parse_clk_v2_epoch() {
         for (descriptor, epoch, key, profile) in [
             (
