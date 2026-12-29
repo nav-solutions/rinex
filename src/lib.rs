@@ -811,8 +811,10 @@ impl Rinex {
     /// any defined, nonblank, non-spare orbit field fails to decode, including an
     /// unsupported flag definition; `NavOrbitParsing` retains the field and cause.
     /// A non-ASCII OBS/NAV block is omitted in full and reported with a position
-    /// relative to that block. Header, comment and compressed-input encoding
-    /// errors are fatal, as are I/O errors (including invalid UTF-8).
+    /// relative to that block. The first non-ASCII header byte returns
+    /// `NonAscii` with its line and byte column, even for malformed UTF-8.
+    /// Header, comment and compressed-input encoding errors are fatal, as
+    /// are I/O errors (including malformed UTF-8 in the body).
     /// An epoch finer than native nanosecond resolution returns `EpochPrecision`;
     /// it is never rounded or silently merged with another epoch.
     pub fn parse_with_diagnostics<R: Read>(
